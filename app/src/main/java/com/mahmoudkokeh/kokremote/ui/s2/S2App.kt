@@ -33,7 +33,7 @@ import com.mahmoudkokeh.kokremote.hid.HostCategory
 import com.mahmoudkokeh.kokremote.hid.LinkState
 import com.mahmoudkokeh.kokremote.ui.theme.*
 
-private enum class Page { Home, Devices, Settings, AddDevice, Discovery, Connection, Details, Presentation, Computer, MouseSettings, Keyboard, KeyboardSettings, Terminal, Capture, Lab, Gallery }
+private enum class Page { Home, Devices, Settings, AddDevice, Discovery, Connection, Details, Presentation, Computer, MouseSettings, Keyboard, KeyboardSettings, AirMouse, AirMouseSettings, Terminal, Capture, Lab, Gallery }
 private data class Mode(val page: Page, val title: Int, val description: Int, val icon: Int, val mode: KokMode)
 private val modes = listOf(
     Mode(Page.Presentation, R.string.presentation, R.string.presentation_desc, KokIcons.presentation, KokMode.Presentation),
@@ -56,10 +56,12 @@ fun S2App(
     val settings = remember(context) { context.getSharedPreferences("user_settings", Context.MODE_PRIVATE) }
     var mousePreferences by remember(settings) { mutableStateOf(MousePreferences.load(settings)) }
     var keyboardPreferences by remember(settings) { mutableStateOf(KeyboardPreferences.load(settings)) }
+    var airMousePreferences by remember(settings) { mutableStateOf(AirMousePreferences.load(settings)) }
     KokHapticSettings(mousePreferences.haptics) {
         AppDestinations(state, actions, mouseController, mouseInputAllowed, mouseInterruption, mousePreferences,
             { mousePreferences = it; it.save(settings) }, keyboardPreferences,
-            { keyboardPreferences = it; it.save(settings) }, lab, gallery)
+            { keyboardPreferences = it; it.save(settings) }, airMousePreferences,
+            { airMousePreferences = it; it.save(settings) }, lab, gallery)
     }
 }
 
@@ -74,6 +76,8 @@ private fun AppDestinations(
     updateMousePreferences: (MousePreferences) -> Unit,
     keyboardPreferences: KeyboardPreferences,
     updateKeyboardPreferences: (KeyboardPreferences) -> Unit,
+    airMousePreferences: AirMousePreferences,
+    updateAirMousePreferences: (AirMousePreferences) -> Unit,
     lab: @Composable (() -> Unit, () -> Unit) -> Unit,
     gallery: @Composable (() -> Unit) -> Unit,
 ) {
@@ -84,7 +88,9 @@ private fun AppDestinations(
     var keyboardMode by rememberSaveable { mutableStateOf(keyboardPreferences.mode) }
     val destinationState = rememberSaveableStateHolder()
     LaunchedEffect(page, state.mouseSession, state.connectedAddress) {
-        if ((page == Page.Computer || page == Page.Keyboard) && state.mouseSession != 0L) lastComputerHost = state.connectedAddress
+        if ((page == Page.Computer || page == Page.Keyboard || page == Page.AirMouse) && state.mouseSession != 0L) {
+            lastComputerHost = state.connectedAddress
+        }
     }
     val finishDeviceFlow = {
         page = deviceReturn
@@ -123,10 +129,12 @@ private fun AppDestinations(
             }
             Page.MouseSettings -> page = Page.Computer
             Page.KeyboardSettings -> page = Page.Keyboard
+            Page.AirMouseSettings -> page = Page.AirMouse
+            Page.AirMouse -> page = Page.Computer
             else -> page = Page.Home
         }
     }
-    BackHandler(page != Page.Home && page != Page.Computer && page != Page.Keyboard) { back() }
+    BackHandler(page != Page.Home && page != Page.Computer && page != Page.Keyboard && page != Page.AirMouse) { back() }
     when (page) {
         Page.Lab -> lab({ page = Page.Settings }, { page = Page.Gallery })
         Page.Gallery -> gallery { page = Page.Settings }
@@ -152,6 +160,7 @@ private fun AppDestinations(
                     onConnect = { openComputerConnection(Page.Computer) },
                     onSettings = { page = Page.MouseSettings },
                     onKeyboard = { keyboardMode = keyboardPreferences.mode; page = Page.Keyboard },
+                    onAirMouse = { page = Page.AirMouse },
                     onBack = { page = Page.Home },
                 )
             }
@@ -170,6 +179,18 @@ private fun AppDestinations(
         }
         Page.KeyboardSettings -> KokTheme(KokMode.ComputerControl) {
             KeyboardSettingsScreen(keyboardPreferences, updateKeyboardPreferences, mousePreferences.haptics,
+                { updateMousePreferences(mousePreferences.copy(haptics = it)) }, back)
+        }
+        Page.AirMouse -> KokTheme(KokMode.ComputerControl) {
+            AirMouseScreen(state, mouseController, mouseInputAllowed, mouseInterruption, airMousePreferences,
+                updateAirMousePreferences, previousHost != null,
+                onConnect = { openComputerConnection(Page.AirMouse) },
+                onSettings = { page = Page.AirMouseSettings },
+                onBack = back,
+            )
+        }
+        Page.AirMouseSettings -> KokTheme(KokMode.ComputerControl) {
+            AirMouseSettingsScreen(airMousePreferences, updateAirMousePreferences, mousePreferences.haptics,
                 { updateMousePreferences(mousePreferences.copy(haptics = it)) }, back)
         }
         else -> { val mode = modes.first { it.page == page }; KokTheme(mode.mode) { Feature(mode) { page = Page.Home } } }

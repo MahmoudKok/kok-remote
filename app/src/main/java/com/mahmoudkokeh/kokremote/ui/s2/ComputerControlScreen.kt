@@ -65,6 +65,7 @@ internal fun ComputerControlScreen(
     onConnect: () -> Unit,
     onSettings: () -> Unit,
     onKeyboard: () -> Unit,
+    onAirMouse: () -> Unit,
     onBack: () -> Unit,
 ) {
     val connected = state.connection == LinkState.CONNECTED && state.registered &&
@@ -77,7 +78,8 @@ internal fun ComputerControlScreen(
         onDispose { if (enabled) mouse.dispose() }
     }
     ComputerControlContent(state, connected, mouse.takeIf { enabled }, preferences, previousHost != null,
-        onConnect, { mouse.dispose(); onSettings() }, { mouse.dispose(); onKeyboard() }, { mouse.dispose(); onBack() })
+        onConnect, { mouse.dispose(); onSettings() }, { mouse.dispose(); onKeyboard() },
+        { mouse.dispose(); onAirMouse() }, { mouse.dispose(); onBack() })
 }
 
 @Composable
@@ -90,6 +92,7 @@ private fun ComputerControlContent(
     onConnect: () -> Unit,
     onSettings: () -> Unit,
     onKeyboard: () -> Unit,
+    onAirMouse: () -> Unit,
     onBack: () -> Unit,
 ) {
     var fullscreen by rememberSaveable { mutableStateOf(false) }
@@ -144,9 +147,11 @@ private fun ComputerControlContent(
                             }
                         }
                         if (!fullscreen && compact && extraControlsHeight < 48.dp) {
-                            Box(Modifier.align(Alignment.TopStart)) {
+                            Row(Modifier.align(Alignment.TopStart)) {
                                 KokIconButton(R.drawable.ic_huge_keyboard, stringResource(R.string.mouse_keyboard),
                                     onKeyboard, tint = KokTheme.colors.accent)
+                                KokIconButton(R.drawable.ic_huge_cursor_move01, stringResource(R.string.mouse_air),
+                                    onAirMouse, tint = KokTheme.colors.accent)
                             }
                         }
                     }
@@ -155,7 +160,7 @@ private fun ComputerControlContent(
                             MouseButtons(mouse)
                             if (!fullscreen) {
                                 if (!compact) {
-                                    ShortcutTiles(onKeyboard)
+                                    ShortcutTiles(onKeyboard, onAirMouse)
                                 } else if (extraControlsHeight >= 48.dp) {
                                     Column(
                                         Modifier.fillMaxWidth().heightIn(max = extraControlsHeight)
@@ -163,7 +168,7 @@ private fun ComputerControlContent(
                                         verticalArrangement = Arrangement.spacedBy(KokSpacing.large),
                                     ) {
                                         ComputerDeviceSummary(state, connected)
-                                        ShortcutTiles(onKeyboard)
+                                        ShortcutTiles(onKeyboard, onAirMouse)
                                     }
                                 }
                             }
@@ -181,7 +186,7 @@ private fun ComputerControlContent(
                                 verticalArrangement = Arrangement.spacedBy(KokSpacing.large),
                             ) {
                                 ComputerDeviceSummary(state, connected)
-                                ShortcutTiles(onKeyboard)
+                                ShortcutTiles(onKeyboard, onAirMouse)
                             }
                         } else {
                             Spacer(Modifier.weight(1f))
@@ -364,7 +369,7 @@ private fun DisconnectedPad(connecting: Boolean, previousHost: Boolean, connect:
 }
 
 @Composable
-private fun MouseButtons(mouse: ComputerMouseInput?) {
+internal fun MouseButtons(mouse: ComputerMouseInput?) {
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val middleWeight = if (maxWidth < 204.dp) 1f else .7f
@@ -446,10 +451,10 @@ private fun MouseButtonIllustration(button: MouseButtonMask, outline: Color, hig
 }
 
 @Composable
-private fun ShortcutTiles(onKeyboard: () -> Unit) {
+private fun ShortcutTiles(onKeyboard: () -> Unit, onAirMouse: () -> Unit) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(KokSpacing.small)) {
         ShortcutTile(R.drawable.ic_huge_keyboard, R.string.mouse_keyboard, Modifier.weight(1f), onKeyboard)
-        ShortcutTile(R.drawable.ic_huge_cursor_move01, R.string.mouse_air, Modifier.weight(1f))
+        ShortcutTile(R.drawable.ic_huge_cursor_move01, R.string.mouse_air, Modifier.weight(1f), onAirMouse)
         ShortcutTile(R.drawable.ic_huge_playlist01, R.string.mouse_media, Modifier.weight(1f))
         ShortcutTile(R.drawable.ic_huge_dashboard_square01, R.string.mouse_shortcuts, Modifier.weight(1f))
     }
@@ -491,7 +496,7 @@ private fun ComputerControlPreview() {
         ComputerControlContent(
             HidLabState(connection = LinkState.CONNECTED, connectedName = "Laptop"),
             connected = true, mouse = null, preferences = MousePreferences(),
-            hasPreviousHost = false, onConnect = {}, onSettings = {}, onKeyboard = {}, onBack = {},
+            hasPreviousHost = false, onConnect = {}, onSettings = {}, onKeyboard = {}, onAirMouse = {}, onBack = {},
         )
     }
 }

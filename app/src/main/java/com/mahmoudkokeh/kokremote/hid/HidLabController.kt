@@ -135,6 +135,9 @@ class HidLabController(context: Context, val log: LabLog) {
     private val sender = HidReportSender(log, ::submitReport)
     private var nextMouseSession = 0L
     @Volatile private var computerWindow: Any? = null
+    // Only the foreground screen and its main-looper sensor callbacks use this identity.
+    internal class AirMouseStream(val session: Long)
+    private var airMouseStream: AirMouseStream? = null
     @Volatile private var closed = false
 
     private fun loadSaved(): List<SavedHost> {
@@ -730,12 +733,41 @@ class HidLabController(context: Context, val log: LabLog) {
         if (active == (computerWindow != null)) return
         computerWindow = if (active) Any() else null
         if (!active) {
+            airMouseStream?.let(::stopAirMouseMotion)
             cancelComputerMouse(state.value.mouseSession)
             enqueue("Keyboard") {
                 val connection = if (state.value.inputReady && !inputFault) state.value.mouseSession else 0L
                 sender.cancelUnfocusedKeyboard(connection, ::keyboardReady)
             }
         }
+    }
+
+    internal fun startAirMouseMotion(session: Long): AirMouseStream? {
+        if (!airMouseReady(session)) return null
+        sender.discardComputerMotion(session)
+        return AirMouseStream(session).also { airMouseStream = it }
+    }
+
+    internal fun queueAirMouseMotion(stream: AirMouseStream, dx: Float, dy: Float): Boolean {
+        if (stream !== airMouseStream || !airMouseReady(stream.session)) return false
+        if (dx != 0f || dy != 0f) sender.queueComputerMotion(stream.session, dx, dy, 0f, 0f)
+        return true
+    }
+
+    internal fun resetAirMouseMotion(stream: AirMouseStream) {
+        if (stream === airMouseStream) sender.discardComputerMotion(stream.session)
+    }
+
+    internal fun stopAirMouseMotion(stream: AirMouseStream) {
+        if (stream !== airMouseStream) return
+        airMouseStream = null
+        sender.discardComputerMotion(stream.session)
+    }
+
+    private fun airMouseReady(session: Long): Boolean {
+        val current = state.value
+        return !closed && session != 0L && computerWindow != null &&
+            current.inputReady && current.mouseSession == session
     }
 
     internal fun openKeyboardInput(connection: Long): KeyboardInput? {

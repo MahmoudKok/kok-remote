@@ -47,6 +47,7 @@ class HidReportSender(private val log: LabLog, private val submit: (Byte, ByteAr
     private var computerSession = 0L
     private var computerMotion = MouseMotion()
     private var computerEdges = 0
+    @Volatile private var computerMotionEpoch = 0L
     var keyboardReport = ByteArray(8)
         private set
     var mouseReport = ByteArray(5)
@@ -91,10 +92,22 @@ class HidReportSender(private val log: LabLog, private val submit: (Byte, ByteAr
         }
     }
 
-    fun setComputerSession(session: Long) = synchronized(computerLock) {
-        computerSession = session
-        computerMotion = MouseMotion()
-        computerEdges = 0
+    fun setComputerSession(session: Long) {
+        synchronized(computerLock) {
+            computerSession = session
+            computerMotion = MouseMotion()
+            computerEdges = 0
+            computerMotionEpoch++
+        }
+    }
+
+    fun discardComputerMotion(session: Long) {
+        synchronized(computerLock) {
+            if (session == 0L || session != computerSession) return
+            computerMotion = MouseMotion()
+            // Button edges still run, but their sealed motion batches are no longer current.
+            computerMotionEpoch++
+        }
     }
 
     fun queueComputerMotion(session: Long, dx: Float, dy: Float, wheel: Float, pan: Float) {
@@ -113,6 +126,7 @@ class HidReportSender(private val log: LabLog, private val submit: (Byte, ByteAr
         synchronized(computerLock) {
             if (session == 0L || session != computerSession) return
             val before = computerMotion
+            val motionEpoch = computerMotionEpoch
             computerMotion = MouseMotion()
             if (!discardMotion) {
                 computerMotion.x = before.x % 1f
@@ -129,9 +143,9 @@ class HidReportSender(private val log: LabLog, private val submit: (Byte, ByteAr
                         if (ready()) {
                             if (!discardMotion) {
                                 for (index in 0 until MotionBacklogReports) {
-                                    if (!ready()) break
+                                    if (!ready() || computerMotionEpoch != motionEpoch) break
                                     val report = before.take()
-                                    if (report == 0) break
+                                    if (report == 0 || computerMotionEpoch != motionEpoch) break
                                     sendDeltas(report)
                                 }
                             }
@@ -348,10 +362,11 @@ class HidReportSender(private val log: LabLog, private val submit: (Byte, ByteAr
             mouseDirty = false
             sendMouse(dx, dy, scroll, true)
         }
+        val motionEpoch = computerMotionEpoch
         val report = synchronized(computerLock) {
-            if (computerEdges == 0) computerMotion.take() else 0
+            if (computerEdges == 0 && motionEpoch == computerMotionEpoch) computerMotion.take() else 0
         }
-        if (report != 0) sendDeltas(report)
+        if (report != 0 && motionEpoch == computerMotionEpoch) sendDeltas(report)
     }
 
     private fun sendDeltas(report: Int) = sendMouse(

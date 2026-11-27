@@ -51,10 +51,16 @@ object KokMotion {
 }
 
 enum class KokButtonStyle { Primary, Tonal, Outlined, Text }
-@Composable fun KokButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, style: KokButtonStyle = KokButtonStyle.Primary, enabled: Boolean = true, loading: Boolean = false, shape: androidx.compose.ui.graphics.Shape = KokShapes.medium) {
+@Composable fun KokButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, style: KokButtonStyle = KokButtonStyle.Primary, enabled: Boolean = true, loading: Boolean = false, shape: androidx.compose.ui.graphics.Shape = KokShapes.medium, icon: Int? = null) {
     val click = hapticAction(onClick)
     val content: @Composable RowScope.() -> Unit = {
-        if (loading) { CircularProgressIndicator(Modifier.size(KokIconSize.small), strokeWidth = 2.dp); Spacer(Modifier.width(KokSpacing.small)) }
+        if (loading) {
+            CircularProgressIndicator(Modifier.size(KokIconSize.small), strokeWidth = 2.dp)
+            Spacer(Modifier.width(KokSpacing.small))
+        } else if (icon != null) {
+            KokIcon(icon, null)
+            Spacer(Modifier.width(KokSpacing.small))
+        }
         Text(kokText(label), style = KokTypography.buttonLabel)
     }
     when (style) {
