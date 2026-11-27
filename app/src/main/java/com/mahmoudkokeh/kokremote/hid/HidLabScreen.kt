@@ -45,8 +45,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import com.mahmoudkokeh.kokremote.ui.theme.KokTheme
+import com.mahmoudkokeh.kokremote.ui.theme.KokTypography
+import com.mahmoudkokeh.kokremote.ui.theme.kokText
 import kotlin.math.abs
 
 data class LabActions(
@@ -74,7 +76,7 @@ data class LabActions(
 
 /** Plain screen: callers supply current state and actions; UI mechanics stay in composition. */
 @Composable
-fun HidLabScreen(state: HidLabState, entries: List<LogEntry>, actions: LabActions) {
+fun HidLabScreen(state: HidLabState, entries: List<LogEntry>, actions: LabActions, onOpenGallery: () -> Unit) {
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
     var sensitivity by rememberSaveable { mutableStateOf(1.5f) }
@@ -107,9 +109,10 @@ fun HidLabScreen(state: HidLabState, entries: List<LogEntry>, actions: LabAction
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Kok Remote", style = MaterialTheme.typography.headlineMedium)
             Text("Bluetooth HID Lab", style = MaterialTheme.typography.titleLarge)
+            OutlinedButton(onClick = onOpenGallery) { Text("Open Theme Gallery") }
             OutlinedButton(onClick = actions.reset) { Text("Reset Session") }
             Text("Foreground experiment • Keep this screen visible while testing.")
-            Text(state.message, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyLarge)
+            Text(kokText(state.message), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyLarge)
 
             Section("Bluetooth Status") {
                 Status("Hardware", state.hardware?.let { if (it) "Available" else "Unavailable" } ?: "Checking")
@@ -158,12 +161,12 @@ fun HidLabScreen(state: HidLabState, entries: List<LogEntry>, actions: LabAction
                 if (unpairedDevices.isNotEmpty()) {
                     Text("Discovered devices — pair directly", style = MaterialTheme.typography.titleMedium)
                     unpairedDevices.forEach { device ->
-                        Text("${device.name}\n${device.address} • ${if (device.seenThisScan) "Seen this scan" else "Earlier result; availability unconfirmed"}")
+                        Text(kokText("${device.name}\n${device.address} • ${if (device.seenThisScan) "Seen this scan" else "Earlier result; availability unconfirmed"}"))
                         Button(onClick = {
                             selected = device.address
                             actions.pair(device.address)
                         }, enabled = pairingBlocked == null, modifier = Modifier.fillMaxWidth()) {
-                            Text("Pair & Connect — ${device.name}")
+                            Text(kokText("Pair & Connect — ${device.name}"))
                         }
                     }
                 } else if (!state.scanning) {
@@ -173,12 +176,12 @@ fun HidLabScreen(state: HidLabState, entries: List<LogEntry>, actions: LabAction
                 else if (!state.registered) Text("Pair & Connect will wait for confirmed HID registration before calling the system pairing API.")
                 Box {
                     OutlinedButton(onClick = { menuOpen = true }, enabled = state.devices.isNotEmpty()) {
-                        Text(selectedHost?.let { "${it.name} — ${if (it.bonded) "Paired" else "Not paired"}\n${it.address}" }
-                            ?: if (state.devices.isEmpty()) "No devices — scan for computers" else "Choose a device (${state.devices.size})")
+                        Text(kokText(selectedHost?.let { "${it.name} — ${if (it.bonded) "Paired" else "Not paired"}\n${it.address}" }
+                            ?: if (state.devices.isEmpty()) "No devices — scan for computers" else "Choose a device (${state.devices.size})"))
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         state.devices.forEach { host ->
-                            DropdownMenuItem(text = { Text("${host.name} — ${if (host.bonded) "Paired" else "Not paired"}\n${host.address}") },
+                            DropdownMenuItem(text = { Text(kokText("${host.name} — ${if (host.bonded) "Paired" else "Not paired"}\n${host.address}")) },
                                 onClick = { selected = host.address; menuOpen = false })
                         }
                     }
@@ -188,7 +191,7 @@ fun HidLabScreen(state: HidLabState, entries: List<LogEntry>, actions: LabAction
                     Text("Pair & Connect (from phone)")
                 }
                 if (selectedHost == null) Text("Choose a device above, or use Pair & Connect directly beside a discovered computer.")
-                else if (selectedHost.bonded) Text("${selectedHost.name} is already paired; use Connect below. To pair again, forget it on both devices first.")
+                else if (selectedHost.bonded) Text(kokText("${selectedHost.name} is already paired; use Connect below. To pair again, forget it on both devices first."))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { selected?.let(actions.connect) },
                         enabled = selectedHost?.bonded == true && state.registered && state.pairingAddress == null && state.connection in listOf(LinkState.IDLE, LinkState.DISCONNECTED)) {
@@ -255,14 +258,14 @@ fun HidLabScreen(state: HidLabState, entries: List<LogEntry>, actions: LabAction
                 LazyColumn(state = logList, modifier = Modifier.fillMaxWidth().height(320.dp)
                     .background(MaterialTheme.colorScheme.surfaceVariant).padding(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (logs.isEmpty()) item { Text("No entries for this filter.", fontFamily = FontFamily.Monospace) }
+                    if (logs.isEmpty()) item { Text("No entries for this filter.", style = KokTypography.log) }
                     items(logs, key = { it.id }) { entry ->
                         SelectionContainer {
-                            Text(entry.line(), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall,
+                            Text(kokText(entry.line()), style = KokTypography.log,
                                 color = when (entry.level) {
                                     LogLevel.ERROR -> MaterialTheme.colorScheme.error
-                                    LogLevel.WARNING -> MaterialTheme.colorScheme.tertiary
-                                    LogLevel.INFO -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    LogLevel.WARNING -> KokTheme.colors.warning.foreground
+                                    LogLevel.INFO -> KokTheme.colors.info.foreground
                                 })
                         }
                     }
@@ -286,7 +289,7 @@ private fun Section(title: String, content: @Composable () -> Unit) {
 
 @Composable
 private fun Status(label: String, value: String) {
-    Text("$label: $value", style = MaterialTheme.typography.bodyMedium)
+    Text(kokText("$label: $value"), style = KokTypography.technicalLabel)
 }
 
 @Composable

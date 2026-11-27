@@ -10,16 +10,22 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.mahmoudkokeh.kokremote.hid.HidLabController
 import com.mahmoudkokeh.kokremote.hid.HidLabScreen
 import com.mahmoudkokeh.kokremote.hid.LabActions
 import com.mahmoudkokeh.kokremote.hid.LabLog
-import com.mahmoudkokeh.kokremote.ui.theme.KokRemoteTheme
+import com.mahmoudkokeh.kokremote.ui.theme.KokTheme
+import com.mahmoudkokeh.kokremote.ui.theme.ThemeGalleryScreen
 
 class MainActivity : ComponentActivity() {
     private val log = LabLog()
@@ -39,7 +45,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         controller = HidLabController(this, log)
         log.write("Application", "Kok Remote HID Lab initialized; Android API ${Build.VERSION.SDK_INT}; ${Build.MANUFACTURER} ${Build.MODEL}; build=${Build.DISPLAY}")
@@ -83,7 +92,12 @@ class MainActivity : ComponentActivity() {
         setContent {
             val state by controller.state.collectAsState()
             val entries by log.entries.collectAsState()
-            KokRemoteTheme { HidLabScreen(state, entries, actions) }
+            var showGallery by rememberSaveable { mutableStateOf(false) }
+            BackHandler(enabled = showGallery) { showGallery = false }
+            KokTheme {
+                if (showGallery) ThemeGalleryScreen(onBack = { showGallery = false })
+                else HidLabScreen(state, entries, actions, onOpenGallery = { showGallery = true })
+            }
         }
     }
 

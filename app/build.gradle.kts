@@ -34,6 +34,8 @@ android {
     buildFeatures {
         compose = true
     }
+    // Ship the original OFL notices alongside the bundled fonts, without duplicating them.
+    sourceSets.getByName("main").assets.directories.add(rootProject.file("docs/licenses").absolutePath)
 }
 
 dependencies {
