@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:drawable="@color/kok_splash_graphite" />
-    <item>
-        <bitmap android:src="@mipmap/ic_launcher_foreground" android:gravity="center" />
-    </item>
+    <item android:width="108dp" android:height="108dp" android:gravity="center"
+        android:drawable="@drawable/kok_app_icon" />
 </layer-list>

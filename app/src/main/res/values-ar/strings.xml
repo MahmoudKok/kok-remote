@@ -1,0 +1,16 @@
+<resources>
+    <string name="home">الرئيسية</string><string name="devices">الأجهزة</string><string name="settings">الإعدادات</string>
+    <string name="remote_modes">أوضاع التحكم</string><string name="connect_device">توصيل جهاز</string>
+    <string name="no_device">لا يوجد جهاز متصل</string><string name="connected_device">الجهاز المتصل</string>
+    <string name="connected">متصل</string><string name="connecting">جارٍ الاتصال</string><string name="disconnecting">جارٍ قطع الاتصال</string><string name="disconnected">غير متصل</string>
+    <string name="presentation">العرض التقديمي</string><string name="presentation_desc">تحكم في عرضك</string>
+    <string name="computer_control">التحكم بالحاسوب</string><string name="computer_desc">وحدة تحكم لاسلكية</string>
+    <string name="terminal">الطرفية</string><string name="terminal_desc">تحكم بالأوامر</string>
+    <string name="screen_capture">التقاط الشاشة</string><string name="capture_desc">التقط عن بُعد</string>
+    <string name="bluetooth">بلوتوث</string><string name="manage_connection">إدارة اتصالات بلوتوث</string>
+    <string name="known_devices">الأجهزة المعروفة</string><string name="no_known_devices">لا توجد أجهزة معروفة</string>
+    <string name="tools">الأدوات</string><string name="bluetooth_lab">مختبر بلوتوث</string><string name="design_gallery">معرض نظام التصميم</string>
+    <string name="coming_soon">قريباً</string>
+    <string name="back">رجوع</string>
+    <string name="connect_to_computer">اتصل بحاسوبك</string>
+</resources>

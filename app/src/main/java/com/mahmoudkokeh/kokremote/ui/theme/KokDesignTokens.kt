@@ -30,7 +30,19 @@ object KokIconSize {
 }
 
 object KokIcons {
+    val presentation = R.drawable.ic_huge_presentation01
+    val terminal = R.drawable.ic_huge_terminal
+    val screenCapture = R.drawable.ic_huge_scan_image
+    val arrowUpRight = R.drawable.ic_huge_arrow_up_right01
+    val settings = R.drawable.ic_huge_settings01
+    val palette = R.drawable.ic_huge_palette
+    val tablet = R.drawable.ic_huge_tablet01
+    val headphones = R.drawable.ic_huge_headphones
+    val speaker = R.drawable.ic_huge_speaker01
     val all = listOf(
+        "Presentation01" to presentation, "Terminal" to terminal, "ScanImage" to screenCapture,
+        "ArrowUpRight01" to arrowUpRight, "Settings01" to settings, "Palette" to palette,
+        "Tablet01" to tablet, "Headphones" to headphones, "Speaker01" to speaker,
         "Home" to R.drawable.ic_huge_home01, "Back" to R.drawable.ic_huge_arrow_left01,
         "Close" to R.drawable.ic_huge_cancel01, "Menu" to R.drawable.ic_huge_menu01,
         "Bluetooth" to R.drawable.ic_huge_bluetooth, "Refresh" to R.drawable.ic_huge_refresh,

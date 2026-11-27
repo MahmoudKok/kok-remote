@@ -47,16 +47,16 @@ object KokMotion {
 }
 
 enum class KokButtonStyle { Primary, Tonal, Outlined, Text }
-@Composable fun KokButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, style: KokButtonStyle = KokButtonStyle.Primary, enabled: Boolean = true, loading: Boolean = false) {
+@Composable fun KokButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, style: KokButtonStyle = KokButtonStyle.Primary, enabled: Boolean = true, loading: Boolean = false, shape: androidx.compose.ui.graphics.Shape = KokShapes.medium) {
     val click = hapticAction(onClick)
     val content: @Composable RowScope.() -> Unit = {
         if (loading) { CircularProgressIndicator(Modifier.size(KokIconSize.small), strokeWidth = 2.dp); Spacer(Modifier.width(KokSpacing.small)) }
         Text(kokText(label), style = KokTypography.buttonLabel)
     }
     when (style) {
-        KokButtonStyle.Primary -> Button(click, modifier, enabled = enabled && !loading, shape = KokShapes.medium, content = content)
-        KokButtonStyle.Tonal -> FilledTonalButton(click, modifier, enabled = enabled && !loading, shape = KokShapes.medium, content = content)
-        KokButtonStyle.Outlined -> OutlinedButton(click, modifier, enabled = enabled && !loading, shape = KokShapes.medium, content = content)
+        KokButtonStyle.Primary -> Button(click, modifier, enabled = enabled && !loading, shape = shape, content = content)
+        KokButtonStyle.Tonal -> FilledTonalButton(click, modifier, enabled = enabled && !loading, shape = shape, content = content)
+        KokButtonStyle.Outlined -> OutlinedButton(click, modifier, enabled = enabled && !loading, shape = shape, content = content)
         KokButtonStyle.Text -> TextButton(click, modifier, enabled = enabled && !loading, content = content)
     }
 }

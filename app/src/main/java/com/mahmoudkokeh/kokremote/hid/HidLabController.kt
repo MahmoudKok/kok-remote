@@ -4,6 +4,7 @@ package com.mahmoudkokeh.kokremote.hid
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothHidDevice
@@ -27,9 +28,26 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+enum class HostCategory { Desktop, Laptop, Phone, Tablet, Headphones, Speaker, Unknown }
+
+// Classic Bluetooth Class of Device; never infer a category from a device name.
+private fun hostCategory(device: BluetoothDevice): HostCategory = try {
+    when (device.bluetoothClass?.deviceClass) {
+        BluetoothClass.Device.COMPUTER_DESKTOP -> HostCategory.Desktop
+        BluetoothClass.Device.COMPUTER_LAPTOP -> HostCategory.Laptop
+        BluetoothClass.Device.PHONE_CELLULAR, BluetoothClass.Device.PHONE_SMART -> HostCategory.Phone
+        0x011C -> HostCategory.Tablet // Bluetooth assigned minor class: tablet computer.
+        BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET,
+        BluetoothClass.Device.AUDIO_VIDEO_HANDSFREE,
+        BluetoothClass.Device.AUDIO_VIDEO_HEADPHONES -> HostCategory.Headphones
+        BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER -> HostCategory.Speaker
+        else -> HostCategory.Unknown
+    }
+} catch (_: SecurityException) { HostCategory.Unknown }
+
 data class PairedHost(val address: String, val name: String,
     val bondState: Int = BluetoothDevice.BOND_BONDED, val rssi: Int? = null,
-    val seenThisScan: Boolean = false) {
+    val seenThisScan: Boolean = false, val category: HostCategory = HostCategory.Unknown) {
     val bonded get() = bondState == BluetoothDevice.BOND_BONDED
 }
 enum class LinkState { IDLE, CONNECTING, CONNECTED, DISCONNECTING, DISCONNECTED }
@@ -314,7 +332,7 @@ class HidLabController(context: Context, val log: LabLog) {
         val bonded = adapter?.bondedDevices.orEmpty()
         bonded.forEach { seen[it.address] = it }
         val devices = seen.values.map {
-            PairedHost(it.address, it.name ?: "Unnamed device", it.bondState, rssi[it.address], it.address in foundThisScan)
+            PairedHost(it.address, it.name ?: "Unnamed device", it.bondState, rssi[it.address], it.address in foundThisScan, hostCategory(it))
         }.sortedWith(compareByDescending<PairedHost> { it.bonded }.thenBy { it.name.lowercase() })
         mutableState.value = state.value.copy(devices = devices)
         log.write("Bluetooth", "Device list: bonded=${devices.count { it.bonded }}, unpaired=${devices.count { !it.bonded }}")

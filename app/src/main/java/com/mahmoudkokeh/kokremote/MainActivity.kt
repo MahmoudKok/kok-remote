@@ -15,6 +15,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -24,6 +26,7 @@ import com.mahmoudkokeh.kokremote.hid.HidLabController
 import com.mahmoudkokeh.kokremote.hid.HidLabScreen
 import com.mahmoudkokeh.kokremote.hid.LabActions
 import com.mahmoudkokeh.kokremote.hid.LabLog
+import com.mahmoudkokeh.kokremote.ui.s2.S2App
 import com.mahmoudkokeh.kokremote.ui.theme.KokTheme
 import com.mahmoudkokeh.kokremote.ui.theme.ThemeGalleryScreen
 
@@ -93,12 +96,17 @@ class MainActivity : ComponentActivity() {
         setContent {
             val state by controller.state.collectAsState()
             val entries by log.entries.collectAsState()
-            var showGallery by rememberSaveable { mutableStateOf(false) }
-            BackHandler(enabled = showGallery) { showGallery = false }
-            KokTheme {
-                if (showGallery) ThemeGalleryScreen(onBack = { showGallery = false })
-                else HidLabScreen(state, entries, actions, onOpenGallery = { showGallery = true })
-            }
+            S2App(state,
+                lab = { onBack, onGallery ->
+                    KokTheme {
+                        androidx.compose.foundation.layout.Column(Modifier.safeDrawingPadding()) {
+                            com.mahmoudkokeh.kokremote.ui.theme.KokTopBar("Bluetooth HID Lab", onBack)
+                            HidLabScreen(state, entries, actions, onOpenGallery = onGallery)
+                        }
+                    }
+                },
+                gallery = { onBack -> KokTheme { ThemeGalleryScreen(onBack = onBack) } },
+            )
         }
     }
 

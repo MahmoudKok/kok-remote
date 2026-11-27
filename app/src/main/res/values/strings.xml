@@ -1,3 +1,17 @@
 <resources>
     <string name="app_name">Kok Remote</string>
+    <string name="home">Home</string><string name="devices">Devices</string><string name="settings">Settings</string>
+    <string name="remote_modes">Remote modes</string><string name="connect_device">Connect Device</string>
+    <string name="no_device">No device connected</string><string name="connected_device">Connected device</string>
+    <string name="connected">Connected</string><string name="connecting">Connecting</string><string name="disconnecting">Disconnecting</string><string name="disconnected">Disconnected</string>
+    <string name="presentation">Presentation</string><string name="presentation_desc">Own the stage</string>
+    <string name="computer_control">Computer Control</string><string name="computer_desc">Your wireless controller</string>
+    <string name="terminal">Terminal</string><string name="terminal_desc">Command your machine</string>
+    <string name="screen_capture">Screen Capture</string><string name="capture_desc">Capture remotely</string>
+    <string name="bluetooth">Bluetooth</string><string name="manage_connection">Manage Bluetooth connections</string>
+    <string name="known_devices">Known devices</string><string name="no_known_devices">No known devices</string>
+    <string name="tools">Tools</string><string name="bluetooth_lab">Bluetooth HID Lab</string><string name="design_gallery">Design system gallery</string>
+    <string name="coming_soon">Coming soon</string>
+    <string name="back">Back</string>
+    <string name="connect_to_computer">Connect to your computer</string>
 </resources>
