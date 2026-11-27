@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
@@ -63,6 +64,7 @@ internal fun ComputerControlScreen(
     previousHost: String?,
     onConnect: () -> Unit,
     onSettings: () -> Unit,
+    onKeyboard: () -> Unit,
     onBack: () -> Unit,
 ) {
     val connected = state.connection == LinkState.CONNECTED && state.registered &&
@@ -75,7 +77,7 @@ internal fun ComputerControlScreen(
         onDispose { if (enabled) mouse.dispose() }
     }
     ComputerControlContent(state, connected, mouse.takeIf { enabled }, preferences, previousHost != null,
-        onConnect, { mouse.dispose(); onSettings() }, { mouse.dispose(); onBack() })
+        onConnect, { mouse.dispose(); onSettings() }, { mouse.dispose(); onKeyboard() }, { mouse.dispose(); onBack() })
 }
 
 @Composable
@@ -87,6 +89,7 @@ private fun ComputerControlContent(
     hasPreviousHost: Boolean,
     onConnect: () -> Unit,
     onSettings: () -> Unit,
+    onKeyboard: () -> Unit,
     onBack: () -> Unit,
 ) {
     var fullscreen by rememberSaveable { mutableStateOf(false) }
@@ -140,13 +143,19 @@ private fun ComputerControlContent(
                                 )
                             }
                         }
+                        if (!fullscreen && compact && extraControlsHeight < 48.dp) {
+                            Box(Modifier.align(Alignment.TopStart)) {
+                                KokIconButton(R.drawable.ic_huge_keyboard, stringResource(R.string.mouse_keyboard),
+                                    onKeyboard, tint = KokTheme.colors.accent)
+                            }
+                        }
                     }
                     if (!sidePane) {
                         Column(verticalArrangement = Arrangement.spacedBy(if (compact) KokSpacing.medium else KokSpacing.large)) {
                             MouseButtons(mouse)
                             if (!fullscreen) {
                                 if (!compact) {
-                                    ShortcutTiles()
+                                    ShortcutTiles(onKeyboard)
                                 } else if (extraControlsHeight >= 48.dp) {
                                     Column(
                                         Modifier.fillMaxWidth().heightIn(max = extraControlsHeight)
@@ -154,7 +163,7 @@ private fun ComputerControlContent(
                                         verticalArrangement = Arrangement.spacedBy(KokSpacing.large),
                                     ) {
                                         ComputerDeviceSummary(state, connected)
-                                        ShortcutTiles()
+                                        ShortcutTiles(onKeyboard)
                                     }
                                 }
                             }
@@ -172,7 +181,7 @@ private fun ComputerControlContent(
                                 verticalArrangement = Arrangement.spacedBy(KokSpacing.large),
                             ) {
                                 ComputerDeviceSummary(state, connected)
-                                ShortcutTiles()
+                                ShortcutTiles(onKeyboard)
                             }
                         } else {
                             Spacer(Modifier.weight(1f))
@@ -186,7 +195,10 @@ private fun ComputerControlContent(
 }
 
 @Composable
-internal fun ComputerTopBar(title: Int, onBack: () -> Unit, fullscreen: Boolean = false, settings: (() -> Unit)? = null) {
+internal fun ComputerTopBar(
+    title: Int, onBack: () -> Unit, fullscreen: Boolean = false, settings: (() -> Unit)? = null,
+    settingsLabel: Int = R.string.mouse_settings, titleSize: TextUnit = 24.sp,
+) {
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val feedback = kokHapticFeedback()
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -199,15 +211,15 @@ internal fun ComputerTopBar(title: Int, onBack: () -> Unit, fullscreen: Boolean 
             )
         }
         Text(kokText(stringResource(title)), Modifier.weight(1f).padding(horizontal = KokSpacing.small),
-            style = KokTypography.screenTitle.copy(fontSize = 24.sp), color = KokTheme.colors.primaryText)
+            style = KokTypography.screenTitle.copy(fontSize = titleSize), color = KokTheme.colors.primaryText)
         if (settings != null) {
-            KokIconButton(KokIcons.settings, stringResource(R.string.mouse_settings), settings, tint = KokTheme.colors.accent)
+            KokIconButton(KokIcons.settings, stringResource(settingsLabel), settings, tint = KokTheme.colors.accent)
         }
     }
 }
 
 @Composable
-private fun ComputerDeviceSummary(state: HidLabState, connected: Boolean) {
+internal fun ComputerDeviceSummary(state: HidLabState, connected: Boolean) {
     val saved = state.savedHosts.firstOrNull { it.address == state.connectedAddress }
     val name = if (connected) saved?.alias?.ifBlank { saved.name }
         ?: state.connectedName ?: stringResource(R.string.connected_device) else stringResource(R.string.no_device)
@@ -434,9 +446,9 @@ private fun MouseButtonIllustration(button: MouseButtonMask, outline: Color, hig
 }
 
 @Composable
-private fun ShortcutTiles() {
+private fun ShortcutTiles(onKeyboard: () -> Unit) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(KokSpacing.small)) {
-        ShortcutTile(R.drawable.ic_huge_keyboard, R.string.mouse_keyboard, Modifier.weight(1f))
+        ShortcutTile(R.drawable.ic_huge_keyboard, R.string.mouse_keyboard, Modifier.weight(1f), onKeyboard)
         ShortcutTile(R.drawable.ic_huge_cursor_move01, R.string.mouse_air, Modifier.weight(1f))
         ShortcutTile(R.drawable.ic_huge_playlist01, R.string.mouse_media, Modifier.weight(1f))
         ShortcutTile(R.drawable.ic_huge_dashboard_square01, R.string.mouse_shortcuts, Modifier.weight(1f))
@@ -444,19 +456,26 @@ private fun ShortcutTiles() {
 }
 
 @Composable
-private fun ShortcutTile(icon: Int, text: Int, modifier: Modifier) {
+private fun ShortcutTile(icon: Int, text: Int, modifier: Modifier, action: (() -> Unit)? = null) {
     val label = stringResource(text)
     val status = stringResource(R.string.coming_soon)
     val colors = KokTheme.colors
+    val feedback = kokHapticFeedback()
+    val behavior = if (action == null) {
+        Modifier.clearAndSetSemantics { contentDescription = label; stateDescription = status; disabled() }
+    } else {
+        Modifier.clickable(role = Role.Button) { action(); feedback() }
+    }
     Column(
-        modifier.heightIn(min = ShortcutHeight).background(colors.surface, KokShapes.large)
-            .clearAndSetSemantics { contentDescription = label; stateDescription = status; disabled() }
+        modifier.heightIn(min = ShortcutHeight).clip(KokShapes.large)
+            .background(if (action == null) colors.surface else colors.accentSurface)
+            .then(behavior)
             .padding(horizontal = KokSpacing.xs, vertical = KokSpacing.small),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(KokSpacing.xs, Alignment.CenterVertically),
     ) {
-        KokIcon(icon, null, tint = colors.secondaryText.copy(alpha = 0.65f))
-        CenteredMouseLabel(text, SmallLabel, colors.secondaryText.copy(alpha = 0.80f))
+        KokIcon(icon, null, tint = if (action == null) colors.secondaryText.copy(alpha = 0.65f) else colors.accent)
+        CenteredMouseLabel(text, SmallLabel, if (action == null) colors.secondaryText.copy(alpha = 0.80f) else colors.primaryText)
     }
 }
 
@@ -472,7 +491,7 @@ private fun ComputerControlPreview() {
         ComputerControlContent(
             HidLabState(connection = LinkState.CONNECTED, connectedName = "Laptop"),
             connected = true, mouse = null, preferences = MousePreferences(),
-            hasPreviousHost = false, onConnect = {}, onSettings = {}, onBack = {},
+            hasPreviousHost = false, onConnect = {}, onSettings = {}, onKeyboard = {}, onBack = {},
         )
     }
 }

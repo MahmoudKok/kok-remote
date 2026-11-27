@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
@@ -32,7 +33,7 @@ import com.mahmoudkokeh.kokremote.hid.HostCategory
 import com.mahmoudkokeh.kokremote.hid.LinkState
 import com.mahmoudkokeh.kokremote.ui.theme.*
 
-private enum class Page { Home, Devices, Settings, AddDevice, Discovery, Connection, Details, Presentation, Computer, MouseSettings, Terminal, Capture, Lab, Gallery }
+private enum class Page { Home, Devices, Settings, AddDevice, Discovery, Connection, Details, Presentation, Computer, MouseSettings, Keyboard, KeyboardSettings, Terminal, Capture, Lab, Gallery }
 private data class Mode(val page: Page, val title: Int, val description: Int, val icon: Int, val mode: KokMode)
 private val modes = listOf(
     Mode(Page.Presentation, R.string.presentation, R.string.presentation_desc, KokIcons.presentation, KokMode.Presentation),
@@ -54,9 +55,11 @@ fun S2App(
     val context = LocalContext.current.applicationContext
     val settings = remember(context) { context.getSharedPreferences("user_settings", Context.MODE_PRIVATE) }
     var mousePreferences by remember(settings) { mutableStateOf(MousePreferences.load(settings)) }
+    var keyboardPreferences by remember(settings) { mutableStateOf(KeyboardPreferences.load(settings)) }
     KokHapticSettings(mousePreferences.haptics) {
         AppDestinations(state, actions, mouseController, mouseInputAllowed, mouseInterruption, mousePreferences,
-            { mousePreferences = it; it.save(settings) }, lab, gallery)
+            { mousePreferences = it; it.save(settings) }, keyboardPreferences,
+            { keyboardPreferences = it; it.save(settings) }, lab, gallery)
     }
 }
 
@@ -69,25 +72,45 @@ private fun AppDestinations(
     mouseInterruption: Int,
     mousePreferences: MousePreferences,
     updateMousePreferences: (MousePreferences) -> Unit,
+    keyboardPreferences: KeyboardPreferences,
+    updateKeyboardPreferences: (KeyboardPreferences) -> Unit,
     lab: @Composable (() -> Unit, () -> Unit) -> Unit,
     gallery: @Composable (() -> Unit) -> Unit,
 ) {
     var page by rememberSaveable { mutableStateOf(Page.Home) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
-    var returningToComputer by rememberSaveable { mutableStateOf(false) }
+    var deviceReturn by rememberSaveable { mutableStateOf(Page.Devices) }
     var lastComputerHost by rememberSaveable { mutableStateOf<String?>(null) }
+    var keyboardMode by rememberSaveable { mutableStateOf(keyboardPreferences.mode) }
+    val destinationState = rememberSaveableStateHolder()
     LaunchedEffect(page, state.mouseSession, state.connectedAddress) {
-        if (page == Page.Computer && state.mouseSession != 0L) lastComputerHost = state.connectedAddress
+        if ((page == Page.Computer || page == Page.Keyboard) && state.mouseSession != 0L) lastComputerHost = state.connectedAddress
     }
     val finishDeviceFlow = {
-        page = if (returningToComputer) Page.Computer else Page.Devices
-        returningToComputer = false
+        page = deviceReturn
+        deviceReturn = Page.Devices
     }
     val selectDevice: (String) -> Unit = { address ->
         selected = address
         actions.stopDiscovery()
         if (state.devices.firstOrNull { it.address == address }?.bonded == true) actions.connect(address) else actions.pair(address)
         page = Page.Connection
+    }
+    val previousHost = lastComputerHost?.takeIf { address -> state.savedHosts.any { it.address == address } }
+    val openComputerConnection: (Page) -> Unit = { returnTo ->
+        deviceReturn = returnTo
+        val pending = state.pairingAddress ?: state.targetAddress
+        when {
+            pending != null && (state.connection == LinkState.CONNECTING || state.pairingAddress != null) -> {
+                selected = pending
+                page = Page.Connection
+            }
+            previousHost != null && state.registered && state.connectPermission &&
+                state.devices.any { it.address == previousHost && it.bonded } &&
+                (state.connection == LinkState.IDLE || state.connection == LinkState.DISCONNECTED) ->
+                selectDevice(previousHost)
+            else -> page = Page.AddDevice
+        }
     }
     val back: () -> Unit = {
         when (page) {
@@ -99,10 +122,11 @@ private fun AppDestinations(
                 finishDeviceFlow()
             }
             Page.MouseSettings -> page = Page.Computer
+            Page.KeyboardSettings -> page = Page.Keyboard
             else -> page = Page.Home
         }
     }
-    BackHandler(page != Page.Home && page != Page.Computer) { back() }
+    BackHandler(page != Page.Home && page != Page.Computer && page != Page.Keyboard) { back() }
     when (page) {
         Page.Lab -> lab({ page = Page.Settings }, { page = Page.Gallery })
         Page.Gallery -> gallery { page = Page.Settings }
@@ -122,30 +146,31 @@ private fun AppDestinations(
                 done = finishDeviceFlow)
         }
         Page.Computer -> KokTheme(KokMode.ComputerControl) {
-            val previousHost = lastComputerHost?.takeIf { address -> state.savedHosts.any { it.address == address } }
-            ComputerControlScreen(state, mouseController, mouseInputAllowed, mouseInterruption, mousePreferences,
-                previousHost,
-                onConnect = {
-                    returningToComputer = true
-                    val pending = state.pairingAddress ?: state.targetAddress
-                    when {
-                        pending != null && (state.connection == LinkState.CONNECTING || state.pairingAddress != null) -> {
-                            selected = pending
-                            page = Page.Connection
-                        }
-                        previousHost != null && state.registered && state.connectPermission &&
-                            state.devices.any { it.address == previousHost && it.bonded } &&
-                            (state.connection == LinkState.IDLE || state.connection == LinkState.DISCONNECTED) ->
-                            selectDevice(previousHost)
-                        else -> page = Page.AddDevice
-                    }
-                },
-                onSettings = { page = Page.MouseSettings },
-                onBack = { page = Page.Home },
-            )
+            destinationState.SaveableStateProvider(Page.Computer.name) {
+                ComputerControlScreen(state, mouseController, mouseInputAllowed, mouseInterruption, mousePreferences,
+                    previousHost,
+                    onConnect = { openComputerConnection(Page.Computer) },
+                    onSettings = { page = Page.MouseSettings },
+                    onKeyboard = { keyboardMode = keyboardPreferences.mode; page = Page.Keyboard },
+                    onBack = { page = Page.Home },
+                )
+            }
         }
         Page.MouseSettings -> KokTheme(KokMode.ComputerControl) {
             MouseSettingsScreen(mousePreferences, updateMousePreferences, back)
+        }
+        Page.Keyboard -> KokTheme(KokMode.ComputerControl) {
+            destinationState.SaveableStateProvider(Page.Keyboard.name) {
+                KeyboardScreen(state, mouseController, mouseInputAllowed, mouseInterruption, keyboardMode,
+                    { keyboardMode = it }, keyboardPreferences.layout, previousHost != null,
+                    onConnect = { openComputerConnection(Page.Keyboard) },
+                    onSettings = { page = Page.KeyboardSettings },
+                    onBack = { page = Page.Computer })
+            }
+        }
+        Page.KeyboardSettings -> KokTheme(KokMode.ComputerControl) {
+            KeyboardSettingsScreen(keyboardPreferences, updateKeyboardPreferences, mousePreferences.haptics,
+                { updateMousePreferences(mousePreferences.copy(haptics = it)) }, back)
         }
         else -> { val mode = modes.first { it.page == page }; KokTheme(mode.mode) { Feature(mode) { page = Page.Home } } }
     }

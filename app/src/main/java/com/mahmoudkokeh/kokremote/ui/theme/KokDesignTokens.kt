@@ -41,6 +41,7 @@ object KokIcons {
     val headphones = R.drawable.ic_huge_headphones
     val wifi = R.drawable.ic_huge_wifi01
     val speaker = R.drawable.ic_huge_speaker01
+    val clipboardPaste = R.drawable.ic_huge_clipboard_paste
     val all = listOf(
         "Presentation01" to presentation, "Terminal" to terminal, "ScanImage" to screenCapture,
         "ArrowUpRight01" to arrowUpRight, "Settings01" to settings, "Palette" to palette,
@@ -60,5 +61,6 @@ object KokIcons {
         "Warning" to R.drawable.ic_huge_alert02,
         "Up" to R.drawable.ic_huge_arrow_up01, "Down" to R.drawable.ic_huge_arrow_down01,
         "Next" to R.drawable.ic_huge_arrow_right01, "Mouse" to R.drawable.ic_huge_mouse01,
+        "ClipboardPaste" to clipboardPaste,
     )
 }

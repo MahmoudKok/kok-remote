@@ -21,10 +21,16 @@ val LAB_KEYS = listOf(
 
 /** Encoding and report submission run on the controller's single Bluetooth worker. */
 class HidReportSender(private val log: LabLog, private val submit: (Byte, ByteArray, Boolean) -> Boolean) {
-    private data class Stroke(val key: HidKeyCode, val modifiers: Int)
+    private data class Stroke(
+        val key: HidKeyCode, val modifiers: Int, val owner: KeyboardInput? = null, val bulk: Boolean = false,
+    )
+    private class TextSubmission(val owner: KeyboardInput, val strokes: List<KeyboardStroke>) {
+        var next = 0
+    }
     private val keys = ArrayDeque<Stroke>()
     private var activeKey: Stroke? = null
     private var nextKeyTime = 0L
+    private var textSubmission: TextSubmission? = null
     private var buttons = 0
     private var clickReleaseTime = 0L
     private var clickMask = 0
@@ -149,6 +155,51 @@ class HidReportSender(private val log: LabLog, private val submit: (Byte, ByteAr
         keys.addLast(Stroke(key, modifier))
     }
 
+    internal fun computerKeys(owner: KeyboardInput, strokes: List<KeyboardStroke>, bulk: Boolean) {
+        if (bulk) {
+            if (textSubmission == null) textSubmission = TextSubmission(owner, strokes)
+            else owner.finishSubmission(KeyboardSubmission.Failed)
+        } else {
+            strokes.forEach { keys.addLast(Stroke(it.key, it.modifiers, owner)) }
+        }
+    }
+
+    internal fun cancelKeyboard(owner: KeyboardInput, result: KeyboardSubmission, release: Boolean) {
+        keys.removeAll { stroke ->
+            if (stroke.owner !== owner) false else {
+                owner.completeKeys(1)
+                true
+            }
+        }
+        val active = activeKey
+        if (active != null && active.owner === owner) {
+            activeKey = null
+            keyboardReport = ByteArray(8)
+            if (!active.bulk) owner.completeKeys(1)
+            if (release) submit(HidDescriptors.REPORT_ID_KEYBOARD, keyboardReport, false)
+        }
+        if (textSubmission?.owner === owner) {
+            textSubmission = null
+            owner.finishSubmission(result)
+        }
+    }
+
+    internal fun cancelUnfocusedKeyboard(connection: Long, ready: (KeyboardInput) -> Boolean) {
+        val owners = keys.mapNotNull { it.owner }.toMutableSet()
+        activeKey?.owner?.let(owners::add)
+        textSubmission?.owner?.let(owners::add)
+        owners.filterNot(ready).forEach {
+            cancelKeyboard(it, KeyboardSubmission.Cancelled, release = it.connection == connection)
+        }
+    }
+
+    private fun nextStroke(): Stroke? {
+        if (keys.isNotEmpty()) return keys.removeFirst()
+        val batch = textSubmission ?: return null
+        val stroke = batch.strokes[batch.next++]
+        return Stroke(stroke.key, stroke.modifiers, batch.owner, bulk = true)
+    }
+
     fun text(text: String) {
         log.write("Keyboard", "Queue test text: $text")
         text.forEach { c ->
@@ -236,26 +287,47 @@ class HidReportSender(private val log: LabLog, private val submit: (Byte, ByteAr
     }
 
     /** Called at ~125Hz; HID IPC and encoding never occur on the main thread. */
-    fun tick() {
+    internal fun tick(keyboardReady: (KeyboardInput) -> Boolean) {
         val now = SystemClock.uptimeMillis()
         if (now >= nextKeyTime) {
             val held = activeKey
             if (held != null) {
                 keyboardReport = ByteArray(8)
-                submit(HidDescriptors.REPORT_ID_KEYBOARD, keyboardReport, false)
-                log.write("Keyboard", "${held.key.name}_UP; release report attempted")
+                val accepted = submit(HidDescriptors.REPORT_ID_KEYBOARD, keyboardReport, held.owner != null)
                 activeKey = null
                 nextKeyTime = now + 30
-            } else if (keys.isNotEmpty()) {
-                val stroke = keys.removeFirst()
-                keyboardReport = ByteArray(8).also {
-                    it[0] = stroke.modifiers.toByte()
-                    it[2] = stroke.key.code
+                val batch = textSubmission
+                val owner = held.owner
+                if (owner == null) {
+                    log.write("Keyboard", "${held.key.name}_UP; release report attempted")
+                } else if (!held.bulk) {
+                    owner.completeKeys(1)
+                } else if (batch != null && (!accepted || batch.next == batch.strokes.size)) {
+                    textSubmission = null
+                    owner.finishSubmission(when {
+                        !accepted -> KeyboardSubmission.Failed
+                        owner.cancelRequested || !keyboardReady(owner) -> KeyboardSubmission.Cancelled
+                        else -> KeyboardSubmission.Submitted
+                    })
                 }
-                activeKey = stroke // Set before submission, so failure cleanup can release it.
-                nextKeyTime = now + 30
-                log.write("Keyboard", "${stroke.key.name}_DOWN modifiers=${stroke.modifiers}")
-                submit(HidDescriptors.REPORT_ID_KEYBOARD, keyboardReport, false)
+            } else {
+                val stroke = nextStroke()
+                if (stroke != null) {
+                    val owner = stroke.owner
+                    if (owner != null && (!keyboardReady(owner) || stroke.bulk && owner.cancelRequested)) {
+                        if (!stroke.bulk) owner.completeKeys(1)
+                        cancelKeyboard(owner, KeyboardSubmission.Cancelled, release = false)
+                    } else {
+                        keyboardReport = ByteArray(8).also {
+                            it[0] = stroke.modifiers.toByte()
+                            it[2] = stroke.key.code
+                        }
+                        activeKey = stroke
+                        nextKeyTime = now + 30
+                        if (owner == null) log.write("Keyboard", "${stroke.key.name}_DOWN modifiers=${stroke.modifiers}")
+                        submit(HidDescriptors.REPORT_ID_KEYBOARD, keyboardReport, owner != null)
+                    }
+                }
             }
         }
         if (clickMask != 0 && now >= clickReleaseTime) {
@@ -295,6 +367,10 @@ class HidReportSender(private val log: LabLog, private val submit: (Byte, ByteAr
     }
 
     fun clear() {
+        keys.forEach { it.owner?.completeKeys(1) }
+        activeKey?.takeUnless { it.bulk }?.owner?.completeKeys(1)
+        textSubmission?.owner?.finishSubmission(KeyboardSubmission.Failed)
+        textSubmission = null
         keys.clear(); activeKey = null; nextKeyTime = 0
         computerOwnsButtons = false
         buttons = 0; clickMask = 0; clickReleaseTime = 0; clicks.clear()

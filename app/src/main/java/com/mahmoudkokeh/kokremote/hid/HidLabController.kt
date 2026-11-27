@@ -729,8 +729,56 @@ class HidLabController(context: Context, val log: LabLog) {
     fun setComputerWindowActive(active: Boolean) {
         if (active == (computerWindow != null)) return
         computerWindow = if (active) Any() else null
-        if (!active) cancelComputerMouse(state.value.mouseSession)
+        if (!active) {
+            cancelComputerMouse(state.value.mouseSession)
+            enqueue("Keyboard") {
+                val connection = if (state.value.inputReady && !inputFault) state.value.mouseSession else 0L
+                sender.cancelUnfocusedKeyboard(connection, ::keyboardReady)
+            }
+        }
     }
+
+    internal fun openKeyboardInput(connection: Long): KeyboardInput? {
+        val window = computerWindow ?: return null
+        val current = state.value
+        if (closed || connection == 0L || current.mouseSession != connection || !current.inputReady) return null
+        return KeyboardInput(connection, window)
+    }
+
+    internal fun submitKeyboard(
+        owner: KeyboardInput, strokes: List<KeyboardStroke>, bulk: Boolean = false, repeat: Boolean = false,
+    ): Boolean {
+        val current = state.value
+        if (closed || owner.closed || owner.window !== computerWindow || owner.connection != current.mouseSession ||
+            !current.inputReady || strokes.isEmpty() || strokes.size > MAX_KEYBOARD_TEXT
+        ) return false
+        val accepted = if (bulk) owner.beginSubmission() else owner.reserve(strokes.size, repeat)
+        if (!accepted) return false
+        enqueue("Keyboard") {
+            if (keyboardReady(owner) && (!bulk || !owner.cancelRequested)) {
+                sender.computerKeys(owner, strokes, bulk)
+            } else if (bulk) {
+                owner.finishSubmission(KeyboardSubmission.Cancelled)
+            } else {
+                owner.completeKeys(strokes.size)
+            }
+        }
+        return true
+    }
+
+    internal fun cancelKeyboard(owner: KeyboardInput, leaving: Boolean = false) {
+        if (leaving) {
+            if (!owner.close()) return
+        } else owner.requestCancel()
+        enqueue("Keyboard") {
+            sender.cancelKeyboard(owner, KeyboardSubmission.Cancelled,
+                release = owner.connection == state.value.mouseSession && state.value.inputReady && !inputFault)
+        }
+    }
+
+    private fun keyboardReady(owner: KeyboardInput): Boolean =
+        !owner.closed && owner.window === computerWindow && owner.connection == state.value.mouseSession &&
+            state.value.inputReady && !inputFault
 
     fun computerClick(session: Long, button: MouseButtonMask) =
         computerEdge(session) { sender.computerTap(button) }
@@ -1031,11 +1079,11 @@ class HidLabController(context: Context, val log: LabLog) {
     private fun startClock() {
         if (ticker != null) return
         ticker = worker.scheduleWithFixedDelay({ guarded("Input worker") {
-            if (state.value.inputReady && !inputFault) sender.tick()
+            if (state.value.inputReady && !inputFault) sender.tick(::keyboardReady)
             val now = SystemClock.uptimeMillis()
             if (now - lastReportSummary >= 1000) {
                 if (quietSuccess + quietFailure > 0) log.write("Report",
-                    "Mouse movement/scroll submissions over interval: accepted=$quietSuccess failed=$quietFailure; host delivery unconfirmed",
+                    "HID input submissions over interval: accepted=$quietSuccess failed=$quietFailure; host delivery unconfirmed",
                     if (quietFailure == 0) LogLevel.INFO else LogLevel.ERROR)
                 quietSuccess = 0; quietFailure = 0; lastReportSummary = now
             }
