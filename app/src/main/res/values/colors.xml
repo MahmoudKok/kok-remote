@@ -3,4 +3,5 @@
     <!-- Native window colors before Compose draws its first frame. -->
     <color name="kok_background">#101114</color>
     <color name="kok_brand">#D3FB0D</color>
+    <color name="kok_splash_graphite">#191B20</color>
 </resources>

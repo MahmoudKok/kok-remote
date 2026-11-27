@@ -1,6 +1,7 @@
 package com.mahmoudkokeh.kokremote.ui.theme
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -10,8 +11,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.res.painterResource
+import com.mahmoudkokeh.kokremote.R
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import java.util.Locale
@@ -148,6 +152,25 @@ private fun ThemeGalleryContent(mode: KokMode, onModeChange: (KokMode) -> Unit, 
                 Text(kokText("مرحبًا بك في Kok Remote — الجهاز Windows متصل."), style = KokTypography.body)
                 Text("JETBRAINS MONO", style = KokTypography.technicalLabel, color = colors.secondaryText)
                 Text(kokText("[INFO] device=Windows · الحالة: متصل"), style = KokTypography.terminal)
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                GalleryHeading("06", "Branding", "Kok Remote launcher assets")
+                Text("Kok Remote", style = KokTypography.sectionTitle)
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Launcher", style = KokTypography.secondaryBody)
+                        Box(Modifier.size(108.dp), contentAlignment = Alignment.Center) {
+                            Image(painterResource(R.mipmap.ic_launcher_background), null, Modifier.fillMaxSize())
+                            Image(painterResource(R.mipmap.ic_launcher_foreground), "Kok Remote launcher foreground", Modifier.fillMaxSize())
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Monochrome", style = KokTypography.secondaryBody)
+                        Surface(color = colors.elevatedSurface, shape = KokShapes.large) {
+                            Image(painterResource(R.mipmap.ic_launcher_monochrome), "Kok Remote monochrome launcher layer", Modifier.size(108.dp))
+                        }
+                    }
+                }
             }
             DesignSystemGallery(mode, onModeChange)
             Spacer(Modifier.height(16.dp))

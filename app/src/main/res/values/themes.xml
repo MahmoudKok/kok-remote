@@ -9,4 +9,8 @@
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
     </style>
+    <!-- Pre-Android 12 uses the native window background until the first frame. -->
+    <style name="Theme.KokRemote.Starting" parent="Theme.KokRemote">
+        <item name="android:windowBackground">@drawable/kok_launch_background</item>
+    </style>
 </resources>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.KokRemote.Starting" parent="Theme.KokRemote">
+        <item name="android:windowSplashScreenBackground">@color/kok_splash_graphite</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_foreground</item>
+    </style>
+</resources>
