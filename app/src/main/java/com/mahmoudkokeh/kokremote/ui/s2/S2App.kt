@@ -31,7 +31,7 @@ import com.mahmoudkokeh.kokremote.hid.HostCategory
 import com.mahmoudkokeh.kokremote.hid.LinkState
 import com.mahmoudkokeh.kokremote.ui.theme.*
 
-private enum class Page { Home, Devices, Settings, Presentation, Computer, Terminal, Capture, Lab, Gallery }
+private enum class Page { Home, Devices, Settings, AddDevice, Discovery, Connection, Details, Presentation, Computer, Terminal, Capture, Lab, Gallery }
 private data class Mode(val page: Page, val title: Int, val description: Int, val icon: Int, val mode: KokMode)
 private val modes = listOf(
     Mode(Page.Presentation, R.string.presentation, R.string.presentation_desc, KokIcons.presentation, KokMode.Presentation),
@@ -41,20 +41,28 @@ private val modes = listOf(
 )
 
 @Composable
-fun S2App(state: HidLabState, lab: @Composable (() -> Unit, () -> Unit) -> Unit, gallery: @Composable (() -> Unit) -> Unit) {
+fun S2App(state: HidLabState, actions: DeviceActions, lab: @Composable (() -> Unit, () -> Unit) -> Unit, gallery: @Composable (() -> Unit) -> Unit) {
     var page by rememberSaveable { mutableStateOf(Page.Home) }
-    BackHandler(page != Page.Home) { page = when (page) { Page.Lab -> Page.Devices; Page.Gallery -> Page.Settings; else -> Page.Home } }
+    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    val back = { page = when (page) { Page.Lab, Page.Gallery -> Page.Settings; Page.AddDevice, Page.Details -> Page.Devices; Page.Discovery -> { actions.stopDiscovery(); Page.AddDevice }; Page.Connection -> { if (state.connection == LinkState.CONNECTING || state.pairingAddress != null) actions.disconnect(); Page.Devices }; else -> Page.Home } }
+    BackHandler(page != Page.Home) { back() }
     when (page) {
-        Page.Lab -> lab({ page = Page.Devices }, { page = Page.Gallery })
+        Page.Lab -> lab({ page = Page.Settings }, { page = Page.Gallery })
         Page.Gallery -> gallery { page = Page.Settings }
         Page.Home, Page.Devices, Page.Settings -> KokTheme {
             Shell(page, { page = it }) {
                 when (page) {
-                    Page.Home -> Home(state, { page = Page.Devices }, { page = it })
-                    Page.Devices -> Devices(state) { page = Page.Lab }
+                    Page.Home -> Home(state, { if (state.connection == LinkState.CONNECTING || state.pairingAddress != null) { selected = state.targetAddress; page = Page.Connection } else page = if (state.connection == LinkState.CONNECTED) Page.Devices else Page.AddDevice }, { page = it })
+                    Page.Devices -> DeviceList(state, { page = Page.AddDevice }, { selected = it; page = Page.Details }, actions.disconnect)
                     else -> SettingsScreen({ page = Page.Gallery }, { page = Page.Lab })
                 }
             }
+        }
+        Page.AddDevice, Page.Discovery, Page.Connection, Page.Details -> KokTheme {
+            DeviceDestination(page.name, state, selected, actions, back,
+                openDiscovery = { page = Page.Discovery },
+                select = { address -> selected = address; actions.stopDiscovery(); if (state.devices.firstOrNull { it.address == address }?.bonded == true) actions.connect(address) else actions.pair(address); page = Page.Connection },
+                done = { page = Page.Devices })
         }
         else -> { val mode = modes.first { it.page == page }; KokTheme(mode.mode) { Feature(mode) { page = Page.Home } } }
     }
@@ -86,12 +94,13 @@ private fun Home(state: HidLabState, onConnect: () -> Unit, onMode: (Page) -> Un
                     IconTile(R.drawable.ic_huge_laptop, KokTheme.colors.brand, 48.dp, 16.dp)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Label(if (state.connection == LinkState.CONNECTED) state.connectedName ?: stringResource(R.string.connected_device) else stringResource(R.string.no_device), 15, 20, FontWeight.SemiBold)
-                        Label(stringResource(when (state.connection) { LinkState.CONNECTED -> R.string.connected; LinkState.CONNECTING -> R.string.connecting; LinkState.DISCONNECTING -> R.string.disconnecting; else -> R.string.connect_to_computer }), 13, 18, color = KokTheme.colors.secondaryText)
+                        Label(if (state.connection == LinkState.CONNECTED) state.savedHosts.firstOrNull { it.address == state.connectedAddress }?.alias?.takeIf { it.isNotBlank() } ?: state.connectedName ?: stringResource(R.string.connected_device) else if (state.connection == LinkState.CONNECTING || state.pairingAddress != null) state.targetName ?: stringResource(R.string.connected_device) else stringResource(R.string.no_device), 15, 20, FontWeight.SemiBold)
+                        Label(stringResource(if (state.pairingAddress != null) R.string.s3_connecting else when (state.connection) { LinkState.CONNECTED -> R.string.s3_connected; LinkState.CONNECTING -> R.string.connecting; LinkState.DISCONNECTING -> R.string.disconnecting; else -> R.string.connect_to_computer }), 13, 18, color = if (state.connection == LinkState.CONNECTED) KokTheme.colors.success.foreground else KokTheme.colors.secondaryText)
                     }
+                    if (state.connection == LinkState.CONNECTING || state.pairingAddress != null) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp, color = KokTheme.colors.brand)
                 }
                 Spacer(Modifier.height(16.dp))
-                KokButton(stringResource(R.string.connect_device), onConnect, Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(16.dp))
+                KokButton(stringResource(if (state.connection == LinkState.CONNECTED) R.string.manage_connection else R.string.connect_device), onConnect, Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(16.dp))
             }
         }
         Spacer(Modifier.height(24.dp)); Label(stringResource(R.string.remote_modes), 20, 24, FontWeight.Medium); Spacer(Modifier.height(16.dp))
@@ -144,31 +153,7 @@ private fun BottomBar(page: Page, navigate: (Page) -> Unit, modifier: Modifier =
     }
 }
 
-@Composable
-private fun Devices(state: HidLabState, openLab: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 16.dp)) {
-        Header(stringResource(R.string.devices)); Spacer(Modifier.height(16.dp))
-        Surface(onClick = openLab, shape = RoundedCornerShape(20.dp), color = KokTheme.colors.card, modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp)) {
-            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconTile(R.drawable.ic_huge_bluetooth, KokTheme.colors.brand, 48.dp, 16.dp); Spacer(Modifier.width(12.dp))
-                Column { Label(stringResource(R.string.bluetooth), 15, 20, FontWeight.SemiBold); Label(stringResource(R.string.manage_connection), 13, 18, color = KokTheme.colors.secondaryText) }
-            }
-        }
-        Spacer(Modifier.height(24.dp)); Label(stringResource(R.string.known_devices), 20, 24, FontWeight.Medium); Spacer(Modifier.height(12.dp))
-        val devices = state.devices.filter { it.bonded }
-        if (devices.isEmpty()) Label(stringResource(R.string.no_known_devices), 13, 18, color = KokTheme.colors.secondaryText)
-        devices.forEach { device ->
-            Surface(onClick = openLab, modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp), color = KokTheme.colors.card, shape = RoundedCornerShape(20.dp)) {
-                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    KokIcon(deviceIcon(device.category), null, tint = KokTheme.colors.secondaryText); Spacer(Modifier.width(12.dp))
-                    Column { Label(device.name, 15, 20, FontWeight.SemiBold); Label(device.address, 13, 18, color = KokTheme.colors.secondaryText) }
-                }
-            }; Spacer(Modifier.height(12.dp))
-        }
-    }
-}
-
-private fun deviceIcon(category: HostCategory): Int = when (category) {
+internal fun deviceIcon(category: HostCategory): Int = when (category) {
     HostCategory.Desktop -> R.drawable.ic_huge_computer
     HostCategory.Laptop -> R.drawable.ic_huge_laptop
     HostCategory.Phone -> R.drawable.ic_huge_smart_phone01
@@ -214,7 +199,5 @@ private fun SettingsScreen(openGallery: () -> Unit, openLab: () -> Unit) {
 @Composable private fun HomeArabicPreview() { KokTheme { Shell(Page.Home, {}) { Home(HidLabState(), {}, {}) } } }
 @Preview(widthDp = 360, heightDp = 760, fontScale = 1.5f, showBackground = true)
 @Composable private fun HomeLargeTextPreview() { KokTheme { Shell(Page.Home, {}) { Home(HidLabState(), {}, {}) } } }
-@Preview(widthDp = 360, heightDp = 760, showBackground = true)
-@Composable private fun DevicesPreview() { KokTheme { Shell(Page.Devices, {}) { Devices(HidLabState(), {}) } } }
 @Preview(widthDp = 360, heightDp = 760, showBackground = true)
 @Composable private fun SettingsPreview() { KokTheme { Shell(Page.Settings, {}) { SettingsScreen({}, {}) } } }

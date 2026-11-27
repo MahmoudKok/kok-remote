@@ -61,8 +61,10 @@ enum class KokButtonStyle { Primary, Tonal, Outlined, Text }
     }
 }
 
-@Composable fun KokIconButton(icon: Int, description: String, onClick: () -> Unit, enabled: Boolean = true, size: Dp = KokIconSize.standard) {
-    IconButton(onClick = hapticAction(onClick), enabled = enabled, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) { KokIcon(icon, description, size = size) }
+@Composable fun KokIconButton(icon: Int, description: String, onClick: () -> Unit, enabled: Boolean = true, size: Dp = KokIconSize.standard, tint: Color = Color.Unspecified) {
+    IconButton(onClick = hapticAction(onClick), enabled = enabled, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
+        KokIcon(icon, description, size = size, tint = if (enabled && tint != Color.Unspecified) tint else LocalContentColor.current)
+    }
 }
 
 /** Click callbacks run immediately; animation and feedback never gate the action. */

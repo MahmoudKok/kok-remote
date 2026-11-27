@@ -30,6 +30,7 @@ object KokIconSize {
 }
 
 object KokIcons {
+    val refresh = R.drawable.ic_huge_refresh
     val presentation = R.drawable.ic_huge_presentation01
     val terminal = R.drawable.ic_huge_terminal
     val screenCapture = R.drawable.ic_huge_scan_image
@@ -38,14 +39,15 @@ object KokIcons {
     val palette = R.drawable.ic_huge_palette
     val tablet = R.drawable.ic_huge_tablet01
     val headphones = R.drawable.ic_huge_headphones
+    val wifi = R.drawable.ic_huge_wifi01
     val speaker = R.drawable.ic_huge_speaker01
     val all = listOf(
         "Presentation01" to presentation, "Terminal" to terminal, "ScanImage" to screenCapture,
         "ArrowUpRight01" to arrowUpRight, "Settings01" to settings, "Palette" to palette,
-        "Tablet01" to tablet, "Headphones" to headphones, "Speaker01" to speaker,
+        "Wifi01" to wifi, "Tablet01" to tablet, "Headphones" to headphones, "Speaker01" to speaker,
         "Home" to R.drawable.ic_huge_home01, "Back" to R.drawable.ic_huge_arrow_left01,
         "Close" to R.drawable.ic_huge_cancel01, "Menu" to R.drawable.ic_huge_menu01,
-        "Bluetooth" to R.drawable.ic_huge_bluetooth, "Refresh" to R.drawable.ic_huge_refresh,
+        "Bluetooth" to R.drawable.ic_huge_bluetooth, "Refresh" to refresh,
         "Search" to R.drawable.ic_huge_search01, "Add" to R.drawable.ic_huge_add01,
         "Laptop" to R.drawable.ic_huge_laptop, "Phone" to R.drawable.ic_huge_smart_phone01,
         "Computer" to R.drawable.ic_huge_computer, "Keyboard" to R.drawable.ic_huge_keyboard,

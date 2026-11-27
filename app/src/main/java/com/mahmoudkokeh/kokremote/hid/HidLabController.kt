@@ -52,6 +52,8 @@ data class PairedHost(val address: String, val name: String,
 }
 enum class LinkState { IDLE, CONNECTING, CONNECTED, DISCONNECTING, DISCONNECTED }
 
+data class SavedHost(val address: String, val name: String, val alias: String = "", val category: HostCategory = HostCategory.Unknown)
+
 data class HidLabState(
     val hardware: Boolean? = null,
     val enabled: Boolean? = null,
@@ -59,6 +61,7 @@ data class HidLabState(
     val advertisePermission: Boolean = false,
     val scanPermission: Boolean = false,
     val scanning: Boolean = false,
+    val discoveryStarting: Boolean = false,
     val discoverability: String = "Not observed",
     val pairing: String = "No pairing in progress",
     val pairingAddress: String? = null,
@@ -68,6 +71,11 @@ data class HidLabState(
     val registered: Boolean = false,
     val connection: LinkState = LinkState.IDLE,
     val connectedName: String? = null,
+    val connectedAddress: String? = null,
+    val targetName: String? = null,
+    val targetAddress: String? = null,
+    val attemptAddress: String? = null,
+    val savedHosts: List<SavedHost> = emptyList(),
     val devices: List<PairedHost> = emptyList(),
     val message: String = "Grant Bluetooth permission to initialize the lab."
 ) {
@@ -85,7 +93,8 @@ data class HidLabState(
 @SuppressLint("MissingPermission")
 class HidLabController(context: Context, val log: LabLog) {
     private val context = context.applicationContext
-    private val mutableState = MutableStateFlow(HidLabState())
+    private val preferences = context.applicationContext.getSharedPreferences("saved_hosts", Context.MODE_PRIVATE)
+    private val mutableState = MutableStateFlow(HidLabState(savedHosts = loadSaved()))
     val state = mutableState.asStateFlow()
     private val worker = ScheduledThreadPoolExecutor(1).apply {
         removeOnCancelPolicy = true
@@ -124,6 +133,32 @@ class HidLabController(context: Context, val log: LabLog) {
     private var ticker: ScheduledFuture<*>? = null
     private val sender = HidReportSender(log, ::submitReport)
     @Volatile private var closed = false
+
+    private fun loadSaved(): List<SavedHost> {
+        val json = try { org.json.JSONArray(preferences.getString("devices", "[]")) } catch (_: Exception) { org.json.JSONArray() }
+        return (0 until json.length()).mapNotNull { i ->
+            try {
+                val item = json.getJSONObject(i)
+                SavedHost(item.getString("address"), item.getString("name"), item.optString("alias"),
+                    HostCategory.entries.firstOrNull { it.name == item.optString("category") } ?: HostCategory.Unknown)
+            } catch (_: Exception) { null }
+        }
+    }
+
+    private fun saveHosts(hosts: List<SavedHost>) {
+        val json = org.json.JSONArray()
+        hosts.forEach { json.put(org.json.JSONObject().put("address", it.address).put("name", it.name).put("alias", it.alias).put("category", it.category.name)) }
+        preferences.edit().putString("devices", json.toString()).apply()
+        mutableState.value = state.value.copy(savedHosts = hosts)
+    }
+
+    fun renameSaved(address: String, alias: String) = enqueue("Saved devices") {
+        saveHosts(state.value.savedHosts.map { if (it.address == address) it.copy(alias = alias.trim()) else it })
+    }
+
+    fun removeSaved(address: String) = enqueue("Saved devices") {
+        saveHosts(state.value.savedHosts.filterNot { it.address == address })
+    }
 
     private fun enqueue(label: String, action: () -> Unit) {
         if (closed) return
@@ -361,6 +396,7 @@ class HidLabController(context: Context, val log: LabLog) {
             fail("Discovery", "Finish/disconnect the current pairing or connection before scanning.", false)
             return@enqueue
         }
+        if (state.value.discoveryStarting) return@enqueue
         if (adapter!!.isDiscovering) {
             log.write("Discovery", "Classic discovery already active")
             mutableState.value = state.value.copy(scanning = true)
@@ -372,14 +408,16 @@ class HidLabController(context: Context, val log: LabLog) {
         log.write("Discovery", "Starting scan; retaining ${seen.size} known devices; prior unpaired results remain selectable")
         refreshPairedInternal()
         val accepted = adapter!!.startDiscovery()
+        val discovering = accepted && adapter!!.isDiscovering
         val scanRequest = ++discoveryRequest
         log.write("Discovery", "startDiscovery request accepted=$accepted; waiting for discovery broadcasts; HID registered=${state.value.registered}")
-        mutableState.value = state.value.copy(scanning = accepted,
+        mutableState.value = state.value.copy(scanning = discovering, discoveryStarting = accepted && !discovering,
             message = if (accepted) "Searching for Classic Bluetooth computers. Keep Windows Bluetooth settings open."
                 else "Classic discovery request rejected. Check scan permission; Android 9–11 may require Location enabled.")
         val session = generation
         later(20000, "Discovery") {
-            if (session == generation && scanRequest == discoveryRequest && state.value.scanning) stopDiscoveryInternal()
+            if (session == generation && scanRequest == discoveryRequest &&
+                (state.value.scanning || state.value.discoveryStarting)) stopDiscoveryInternal()
         }
     }
 
@@ -387,12 +425,13 @@ class HidLabController(context: Context, val log: LabLog) {
 
     private fun stopDiscoveryInternal() {
         ++discoveryRequest
-        if (canScan() && adapter?.isDiscovering == true)
+        if (canScan() && (state.value.discoveryStarting || adapter?.isDiscovering == true))
             log.write("Discovery", "cancelDiscovery request accepted=${adapter?.cancelDiscovery()}")
-        mutableState.value = state.value.copy(scanning = false)
+        mutableState.value = state.value.copy(scanning = false, discoveryStarting = false)
     }
 
     fun pair(address: String) = enqueue("Pairing") {
+        mutableState.value = state.value.copy(attemptAddress = address)
         log.write("Pairing", "Pair & Connect action received for $address; visible=$active; " +
             "registered=${state.value.registered}; connection=${state.value.connection}; pending=${pendingBond?.address ?: "none"}")
         if (!state.value.connectPermission || state.value.enabled != true) {
@@ -411,7 +450,7 @@ class HidLabController(context: Context, val log: LabLog) {
         bondIssued = false
         val operation = ++bondOperation
         rejectConnections = false
-        mutableState.value = state.value.copy(pairingAddress = address, pairing = bondName(device.bondState),
+        mutableState.value = state.value.copy(pairingAddress = address, targetAddress = address, targetName = device.name ?: "Unnamed device", pairing = bondName(device.bondState),
             message = "Phone-initiated pairing requested; waiting for confirmed HID registration.")
         log.write("Pairing", "Selected ${device.name ?: address}; ${bondName(device.bondState)}; HID registered=${state.value.registered}")
         if (state.value.registered) continueBond() else initialize()
@@ -473,6 +512,7 @@ class HidLabController(context: Context, val log: LabLog) {
     }
 
     fun connect(address: String) = enqueue("Connection") {
+        mutableState.value = state.value.copy(attemptAddress = address)
         if (pendingBond != null) {
             fail("Connection", "Wait for the current Pair & Connect operation to complete.", false)
             return@enqueue
@@ -501,7 +541,7 @@ class HidLabController(context: Context, val log: LabLog) {
         val request = ++connectionRequest
         val session = generation
         val started = SystemClock.uptimeMillis()
-        mutableState.value = state.value.copy(connection = LinkState.CONNECTING,
+        mutableState.value = state.value.copy(connection = LinkState.CONNECTING, targetAddress = device.address, targetName = device.name ?: "Unnamed device",
             message = "Outgoing HID connection to ${device.name ?: device.address}; waiting up to 30 seconds.")
         logUuids(device)
         val observed = connectionSnapshot(device, started)
@@ -517,10 +557,9 @@ class HidLabController(context: Context, val log: LabLog) {
         val accepted = hid!!.connect(device)
         log.write("Connection", "connect(${device.name ?: device.address}) request accepted=$accepted; not a confirmed connection")
         if (!accepted) {
-            target = null
-            mutableState.value = state.value.copy(connection = LinkState.DISCONNECTED)
-            fail("Connection", "Connection request rejected. Check Windows pairing and HID registration.", false)
-            return
+            // A host can initiate HID while the outgoing request is rejected. Observe the
+            // same intended host until the normal deadline before declaring failure.
+            log.write("Connection", "Outgoing request rejected; observing possible host-initiated connection", LogLevel.WARNING)
         }
         watchConnection(device, session, request, started)
     }
@@ -559,7 +598,8 @@ class HidLabController(context: Context, val log: LabLog) {
             "direction=${if (incoming) "incoming/host initiated" else "outgoing/current host"}; HID registered=${state.value.registered}")
         val current = host ?: target ?: pendingBond
         if (newState != BluetoothProfile.STATE_DISCONNECTED &&
-            (rejectConnections || !state.value.registered || (current != null && current.address != device.address))) {
+            (rejectConnections || !state.value.registered || (current != null && current.address != device.address) ||
+                (current == null && state.value.savedHosts.none { it.address == device.address }))) {
             log.write("Connection", "Rejecting cancelled/unregistered/second-host connection; disconnect accepted=${hid?.disconnect(device)}", LogLevel.WARNING)
             return
         }
@@ -568,7 +608,7 @@ class HidLabController(context: Context, val log: LabLog) {
             BluetoothProfile.STATE_CONNECTING -> {
                 val alreadyWatching = target?.address == device.address && state.value.connection == LinkState.CONNECTING
                 target = device
-                mutableState.value = state.value.copy(connection = LinkState.CONNECTING,
+                mutableState.value = state.value.copy(connection = LinkState.CONNECTING, targetAddress = device.address, targetName = device.name ?: "Unnamed device",
                     message = "Platform reports CONNECTING; waiting up to 30 seconds. Keep the lab open.")
                 if (!alreadyWatching) {
                     val started = SystemClock.uptimeMillis()
@@ -582,8 +622,11 @@ class HidLabController(context: Context, val log: LabLog) {
                 ++connectionRequest; ++bondOperation
                 pendingBond = null; bondIssued = false
                 host = device; target = null; inputFault = false
+                val existing = state.value.savedHosts.firstOrNull { it.address == device.address }
+                val saved = SavedHost(device.address, device.name ?: "Unnamed device", existing?.alias ?: "", hostCategory(device))
+                saveHosts(state.value.savedHosts.filterNot { it.address == device.address } + saved)
                 sender.clear()
-                mutableState.value = state.value.copy(connection = LinkState.CONNECTED, connectedName = device.name ?: device.address,
+                mutableState.value = state.value.copy(connection = LinkState.CONNECTED, connectedName = device.name ?: "Unnamed device", connectedAddress = device.address, targetName = device.name ?: "Unnamed device",
                     pairingAddress = null, connectionDiagnostic = "STATE_CONNECTED confirmed by $evidence",
                     message = "Connection confirmed by $evidence. Test host input to confirm delivery.")
                 if (active) sender.releaseAll()
@@ -594,7 +637,13 @@ class HidLabController(context: Context, val log: LabLog) {
                 mutableState.value = state.value.copy(connection = LinkState.DISCONNECTING, message = "Platform reports DISCONNECTING.")
                 if (!alreadyDisconnecting) watchDisconnection(device, generation, ++connectionRequest)
             }
-            BluetoothProfile.STATE_DISCONNECTED -> disconnected("Platform confirms DISCONNECTED. Reconnect manually or allow the computer to initiate HID.")
+            BluetoothProfile.STATE_DISCONNECTED -> {
+                // During an attempt this can be the outgoing leg failing while the host
+                // is starting its own connection; the watchdog reconciles the final state.
+                if (target?.address == device.address && state.value.connection == LinkState.CONNECTING) {
+                    log.write("Connection", "Disconnected callback during attempt; observing until deadline", LogLevel.WARNING)
+                } else disconnected("Platform confirms DISCONNECTED. Reconnect manually or allow the computer to initiate HID.")
+            }
         }
     }
 
@@ -608,6 +657,7 @@ class HidLabController(context: Context, val log: LabLog) {
         val device = host ?: target
         if (device == null || hid == null) {
             sender.clear()
+            mutableState.value = state.value.copy(connection = LinkState.DISCONNECTED, targetName = null, targetAddress = null)
             log.write("Connection", "No current host to disconnect")
             return
         }
@@ -687,7 +737,7 @@ class HidLabController(context: Context, val log: LabLog) {
             if (!registered) {
                 ++connectionRequest
                 sender.clear(); host = null; target = null
-                mutableState.value = state.value.copy(connection = LinkState.DISCONNECTED, connectedName = null,
+                mutableState.value = state.value.copy(connection = LinkState.DISCONNECTED, connectedName = null, connectedAddress = null,
                     message = "Platform revoked HID registration. Pairing is paused until registration is confirmed again; return to Kok Remote.")
                 recoverRegistration()
             } else {
@@ -750,7 +800,7 @@ class HidLabController(context: Context, val log: LabLog) {
         ++connectionRequest
         // Incoming HID is allowed unless the user explicitly cancelled/disconnected it.
         sender.clear(); host = null; target = null
-        mutableState.value = state.value.copy(connection = LinkState.DISCONNECTED, connectedName = null, message = message)
+        mutableState.value = state.value.copy(connection = LinkState.DISCONNECTED, connectedName = null, connectedAddress = null, message = message)
     }
 
     private fun fail(component: String, message: String, stopSession: Boolean = true) {
@@ -783,7 +833,7 @@ class HidLabController(context: Context, val log: LabLog) {
             inputFault = false; keyboardLeds = byteArrayOf(0)
             aclPeers.clear()
             mutableState.value = state.value.copy(profile = "Session closed", registered = false,
-                connection = LinkState.IDLE, connectedName = null, pairingAddress = null, message = reason)
+                connection = LinkState.IDLE, connectedName = null, connectedAddress = null, pairingAddress = null, message = reason)
             cleaning = false
             log.write("Lifecycle", "Local HID resources released; host-side disconnect requires callback/host observation")
         }
@@ -871,17 +921,22 @@ class HidLabController(context: Context, val log: LabLog) {
                         refreshPairedInternal()
                     }
                     BluetoothAdapter.ACTION_DISCOVERY_STARTED -> {
-                        mutableState.value = state.value.copy(scanning = true)
+                        if (canScan() && (state.value.discoveryStarting || state.value.scanning) &&
+                            adapter?.isDiscovering == true) {
+                            mutableState.value = state.value.copy(scanning = true, discoveryStarting = false)
+                        }
                         log.write("Discovery", "ACTION_DISCOVERY_STARTED; HID registered=${state.value.registered}")
                     }
                     BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
-                        mutableState.value = state.value.copy(scanning = false)
+                        // A delayed finish from a cancelled scan must not clear a newer request.
+                        if (state.value.discoveryStarting || (canScan() && adapter?.isDiscovering == true)) return@enqueue
+                        mutableState.value = state.value.copy(scanning = false, discoveryStarting = false)
                         log.write("Discovery", "ACTION_DISCOVERY_FINISHED; seen this scan=${foundThisScan.size}; retained devices=${state.value.devices.size}")
                         if (pendingBond == null && target == null && host == null)
                             mutableState.value = state.value.copy(message = "Scan finished: ${foundThisScan.size} devices seen this scan. " +
                                 "Earlier results are retained; use the Pair & Connect button beside the computer. Cached devices may be out of range.")
                     }
-                    BluetoothDevice.ACTION_FOUND -> if (device != null && state.value.connectPermission) {
+                    BluetoothDevice.ACTION_FOUND -> if (device != null && state.value.connectPermission && state.value.scanning) {
                         val first = foundThisScan.add(device.address)
                         seen[device.address] = device
                         if (signal != Short.MIN_VALUE.toInt()) rssi[device.address] = signal
@@ -898,7 +953,8 @@ class HidLabController(context: Context, val log: LabLog) {
                         if (device != null) aclPeers.remove(device.address)
                         if (device != null && (device.address == host?.address || device.address == target?.address)) {
                             log.write("Connection", "ACL disconnected for active host", LogLevel.WARNING)
-                            disconnected("Bluetooth link disconnected unexpectedly. Reconnect manually.")
+                            if (state.value.connection != LinkState.CONNECTING)
+                                disconnected("Bluetooth link disconnected unexpectedly. Reconnect manually.")
                         }
                     }
                 }

@@ -27,6 +27,7 @@ import com.mahmoudkokeh.kokremote.hid.HidLabScreen
 import com.mahmoudkokeh.kokremote.hid.LabActions
 import com.mahmoudkokeh.kokremote.hid.LabLog
 import com.mahmoudkokeh.kokremote.ui.s2.S2App
+import com.mahmoudkokeh.kokremote.ui.s2.DeviceActions
 import com.mahmoudkokeh.kokremote.ui.theme.KokTheme
 import com.mahmoudkokeh.kokremote.ui.theme.ThemeGalleryScreen
 
@@ -96,7 +97,11 @@ class MainActivity : ComponentActivity() {
         setContent {
             val state by controller.state.collectAsState()
             val entries by log.entries.collectAsState()
-            S2App(state,
+            S2App(state, DeviceActions(
+                permissions = actions.permissions, enable = actions.enableBluetooth, discoverable = actions.discoverable,
+                settings = actions.settings, refresh = actions.refresh, scan = actions.startDiscovery,
+                stopDiscovery = actions.stopDiscovery, pair = actions.pair, connect = actions.connect,
+                disconnect = actions.disconnect, rename = controller::renameSaved, remove = controller::removeSaved),
                 lab = { onBack, onGallery ->
                     KokTheme {
                         androidx.compose.foundation.layout.Column(Modifier.safeDrawingPadding()) {
