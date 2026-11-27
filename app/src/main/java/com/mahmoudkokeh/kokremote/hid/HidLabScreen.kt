@@ -109,7 +109,7 @@ fun HidLabScreen(state: HidLabState, entries: List<LogEntry>, actions: LabAction
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Kok Remote", style = MaterialTheme.typography.headlineMedium)
             Text("Bluetooth HID Lab", style = MaterialTheme.typography.titleLarge)
-            OutlinedButton(onClick = onOpenGallery) { Text("Open Theme Gallery") }
+            OutlinedButton(onClick = onOpenGallery) { Text("Open Design System Gallery") }
             OutlinedButton(onClick = actions.reset) { Text("Reset Session") }
             Text("Foreground experiment • Keep this screen visible while testing.")
             Text(kokText(state.message), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyLarge)

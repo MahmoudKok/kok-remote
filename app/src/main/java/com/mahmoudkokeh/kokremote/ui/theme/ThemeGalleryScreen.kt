@@ -33,8 +33,8 @@ private fun ThemeGalleryContent(mode: KokMode, onModeChange: (KokMode) -> Unit, 
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = onBack) { Text("←  Bluetooth Lab") }
-                Text("THEME FOUNDATION", style = KokTypography.technicalLabel, color = colors.brand)
-                Text("Theme Gallery", style = KokTypography.mainHeading)
+                Text("DESIGN FOUNDATION", style = KokTypography.technicalLabel, color = colors.brand)
+                Text("Design System Gallery", style = KokTypography.mainHeading)
                 Text("A closer look at the colors and type behind Kok Remote.",
                     style = KokTypography.body, color = colors.secondaryText)
             }
@@ -149,6 +149,7 @@ private fun ThemeGalleryContent(mode: KokMode, onModeChange: (KokMode) -> Unit, 
                 Text("JETBRAINS MONO", style = KokTypography.technicalLabel, color = colors.secondaryText)
                 Text(kokText("[INFO] device=Windows · الحالة: متصل"), style = KokTypography.terminal)
             }
+            DesignSystemGallery(mode, onModeChange)
             Spacer(Modifier.height(16.dp))
         }
     }
