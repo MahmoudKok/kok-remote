@@ -5,6 +5,10 @@ package com.mahmoudkokeh.kokremote.hid
 import android.os.SystemClock
 import kotlin.math.roundToInt
 
+private const val RelativeLimit = 127
+private const val MotionBacklogReports = 4
+private const val MotionMaxAgeMs = 96L
+
 data class LabKey(val label: String, val code: HidKeyCode)
 
 val LAB_KEYS = listOf(
@@ -15,7 +19,7 @@ val LAB_KEYS = listOf(
     LabKey("Backspace", HidKeyCode.BACKSPACE), LabKey("Tab", HidKeyCode.TAB)
 )
 
-/** All methods except queueMove run on the controller's single Bluetooth worker. */
+/** Encoding and report submission run on the controller's single Bluetooth worker. */
 class HidReportSender(private val log: LabLog, private val submit: (Byte, ByteArray, Boolean) -> Boolean) {
     private data class Stroke(val key: HidKeyCode, val modifiers: Int)
     private val keys = ArrayDeque<Stroke>()
@@ -24,6 +28,7 @@ class HidReportSender(private val log: LabLog, private val submit: (Byte, ByteAr
     private var buttons = 0
     private var clickReleaseTime = 0L
     private var clickMask = 0
+    private var computerOwnsButtons = false
     private val clicks = ArrayDeque<Int>()
     private var mouseDirty = false
     private var x = 0.0
@@ -32,7 +37,10 @@ class HidReportSender(private val log: LabLog, private val submit: (Byte, ByteAr
     private val motionLock = Any()
     private var pendingX = 0.0
     private var pendingY = 0.0
-    private var lastMouseReport = 0L
+    private val computerLock = Any()
+    private var computerSession = 0L
+    private var computerMotion = MouseMotion()
+    private var computerEdges = 0
     var keyboardReport = ByteArray(8)
         private set
     var mouseReport = ByteArray(5)
@@ -42,6 +50,95 @@ class HidReportSender(private val log: LabLog, private val submit: (Byte, ByteAr
         // A finite backlog avoids a cursor continuing to move long after a fast swipe.
         pendingX = (pendingX + dx).coerceIn(-4096.0, 4096.0)
         pendingY = (pendingY + dy).coerceIn(-4096.0, 4096.0)
+    }
+
+    // Only staging is shared with the UI thread. Encoding and submission stay on the worker.
+    private class MouseMotion {
+        var x = 0f
+        var y = 0f
+        var wheel = 0f
+        var pan = 0f
+        var updatedAt = 0L
+
+        fun add(dx: Float, dy: Float, vertical: Float, horizontal: Float) {
+            val now = SystemClock.uptimeMillis()
+            if (now - updatedAt > MotionMaxAgeMs) {
+                x %= 1f; y %= 1f; wheel %= 1f; pan %= 1f
+            }
+            // Bound stale travel to four reports per axis, independent of event frequency.
+            val limit = (MotionBacklogReports * RelativeLimit).toFloat()
+            x = (x + dx).coerceIn(-limit, limit)
+            y = (y + dy).coerceIn(-limit, limit)
+            wheel = (wheel + vertical).coerceIn(-limit, limit)
+            pan = (pan + horizontal).coerceIn(-limit, limit)
+            updatedAt = now
+        }
+
+        fun take(): Int {
+            if (SystemClock.uptimeMillis() - updatedAt > MotionMaxAgeMs) return 0
+            val dx = x.toInt().coerceIn(-RelativeLimit, RelativeLimit)
+            val dy = y.toInt().coerceIn(-RelativeLimit, RelativeLimit)
+            val v = wheel.toInt().coerceIn(-RelativeLimit, RelativeLimit)
+            val h = pan.toInt().coerceIn(-RelativeLimit, RelativeLimit)
+            x -= dx; y -= dy; wheel -= v; pan -= h
+            return (dx and 255) or ((dy and 255) shl 8) or ((v and 255) shl 16) or (h shl 24)
+        }
+    }
+
+    fun setComputerSession(session: Long) = synchronized(computerLock) {
+        computerSession = session
+        computerMotion = MouseMotion()
+        computerEdges = 0
+    }
+
+    fun queueComputerMotion(session: Long, dx: Float, dy: Float, wheel: Float, pan: Float) {
+        synchronized(computerLock) {
+            if (session != 0L && session == computerSession) computerMotion.add(dx, dy, wheel, pan)
+        }
+    }
+
+    fun stageComputerEdge(
+        session: Long,
+        discardMotion: Boolean,
+        schedule: (() -> Unit) -> Unit,
+        ready: () -> Boolean,
+        action: () -> Unit,
+    ) {
+        synchronized(computerLock) {
+            if (session == 0L || session != computerSession) return
+            val before = computerMotion
+            computerMotion = MouseMotion()
+            if (!discardMotion) {
+                computerMotion.x = before.x % 1f
+                computerMotion.y = before.y % 1f
+                computerMotion.wheel = before.wheel % 1f
+                computerMotion.pan = before.pan % 1f
+                computerMotion.updatedAt = before.updatedAt
+            }
+            computerEdges++
+            // Enqueue under the same lock to preserve producer order. The task runs off-thread.
+            schedule {
+                if (synchronized(computerLock) { session == computerSession }) {
+                    try {
+                        if (ready()) {
+                            if (!discardMotion) {
+                                for (index in 0 until MotionBacklogReports) {
+                                    if (!ready()) break
+                                    val report = before.take()
+                                    if (report == 0) break
+                                    sendDeltas(report)
+                                }
+                            }
+                            if (ready()) action()
+                        }
+                    } finally {
+                        synchronized(computerLock) {
+                            if (session == computerSession) computerEdges--
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun key(key: HidKeyCode, modifier: Int = 0) {
@@ -76,20 +173,66 @@ class HidReportSender(private val log: LabLog, private val submit: (Byte, ByteAr
             else log.write("Mouse", "Click queue full; click ignored", LogLevel.WARNING)
             return
         }
-        buttons = mask and 0x1F
-        clickMask = buttons
+        computerOwnsButtons = false
+        startClick(mask)
+    }
+
+    private fun startClick(mask: Int) {
+        clickMask = mask and 0x1F
         clickReleaseTime = SystemClock.uptimeMillis() + 50
-        log.write("Mouse", "Click down mask=$buttons")
+        log.write("Mouse", "Click down mask=$clickMask")
         sendMouse(0, 0, 0, false)
     }
 
+    fun computerTap(button: MouseButtonMask) {
+        if (buttons and button.mask != 0) return
+        computerOwnsButtons = true
+        endTapBeforeMotion()
+        startClick(button.mask)
+    }
+
+    fun endTapBeforeMotion() {
+        if (clickMask != 0) finishClick()
+    }
+
     fun drag(down: Boolean) {
+        computerOwnsButtons = false
         clicks.clear()
         clickMask = 0
         clickReleaseTime = 0
         buttons = if (down) MouseButtonMask.LEFT.mask else 0
         log.write("Mouse", if (down) "Drag LEFT_DOWN" else "Drag LEFT_UP")
         sendMouse(0, 0, 0, false)
+    }
+
+    fun setMouseButtons(mask: Int) {
+        val next = mask and 0x1F
+        if (next == buttons) return
+        computerOwnsButtons = true
+        if (clickMask and next != 0) {
+            // A held drag can begin during the first tap's pulse. Preserve both edges.
+            finishClick()
+        }
+        buttons = next
+        sendMouse(0, 0, 0, false)
+    }
+
+    fun cancelComputerMouse() {
+        if (!computerOwnsButtons) return
+        computerOwnsButtons = false
+        clicks.clear()
+        if (buttons == 0 && clickMask == 0) return
+        buttons = 0
+        clickMask = 0
+        clickReleaseTime = 0
+        sendMouse(0, 0, 0, false)
+    }
+
+    private fun finishClick() {
+        log.write("Mouse", "Click up mask=$clickMask")
+        clickMask = 0
+        sendMouse(0, 0, 0, false)
+        clickReleaseTime = SystemClock.uptimeMillis() + 60
     }
 
     /** Called at ~125Hz; HID IPC and encoding never occur on the main thread. */
@@ -116,11 +259,7 @@ class HidReportSender(private val log: LabLog, private val submit: (Byte, ByteAr
             }
         }
         if (clickMask != 0 && now >= clickReleaseTime) {
-            log.write("Mouse", "Click up mask=$clickMask")
-            buttons = buttons and clickMask.inv()
-            clickMask = 0
-            sendMouse(0, 0, 0, false)
-            clickReleaseTime = now + 60
+            finishClick()
         } else if (clickMask == 0 && clicks.isNotEmpty() && now >= clickReleaseTime) {
             click(clicks.removeFirst())
         }
@@ -130,24 +269,34 @@ class HidReportSender(private val log: LabLog, private val submit: (Byte, ByteAr
         }
         val dx = x.roundToInt().coerceIn(-127, 127)
         val dy = y.roundToInt().coerceIn(-127, 127)
-        if (dx != 0 || dy != 0 || wheel != 0 || mouseDirty || now - lastMouseReport >= 200) {
+        if (dx != 0 || dy != 0 || wheel != 0 || mouseDirty) {
             x -= dx; y -= dy
             val scroll = wheel
             wheel = 0
             mouseDirty = false
             sendMouse(dx, dy, scroll, true)
         }
+        val report = synchronized(computerLock) {
+            if (computerEdges == 0) computerMotion.take() else 0
+        }
+        if (report != 0) sendDeltas(report)
     }
 
-    private fun sendMouse(dx: Int, dy: Int, scroll: Int, quiet: Boolean) {
-        mouseReport = byteArrayOf((buttons and 0x1F).toByte(), dx.coerceIn(-127, 127).toByte(),
-            dy.coerceIn(-127, 127).toByte(), scroll.coerceIn(-127, 127).toByte(), 0)
+    private fun sendDeltas(report: Int) = sendMouse(
+        report.toByte().toInt(), (report shr 8).toByte().toInt(),
+        (report shr 16).toByte().toInt(), true, (report shr 24).toByte().toInt(),
+    )
+
+    private fun sendMouse(dx: Int, dy: Int, scroll: Int, quiet: Boolean, pan: Int = 0) {
+        mouseReport = byteArrayOf((buttons or clickMask).toByte(), dx.coerceIn(-RelativeLimit, RelativeLimit).toByte(),
+            dy.coerceIn(-RelativeLimit, RelativeLimit).toByte(), scroll.coerceIn(-RelativeLimit, RelativeLimit).toByte(),
+            pan.coerceIn(-RelativeLimit, RelativeLimit).toByte())
         submit(HidDescriptors.REPORT_ID_MOUSE, mouseReport, quiet)
-        lastMouseReport = SystemClock.uptimeMillis()
     }
 
     fun clear() {
         keys.clear(); activeKey = null; nextKeyTime = 0
+        computerOwnsButtons = false
         buttons = 0; clickMask = 0; clickReleaseTime = 0; clicks.clear()
         x = 0.0; y = 0.0; wheel = 0; mouseDirty = false
         synchronized(motionLock) { pendingX = 0.0; pendingY = 0.0 }

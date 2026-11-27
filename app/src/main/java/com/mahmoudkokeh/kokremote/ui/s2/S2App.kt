@@ -1,5 +1,6 @@
 package com.mahmoudkokeh.kokremote.ui.s2
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -13,10 +14,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.res.painterResource
@@ -26,12 +26,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.tooling.preview.Preview
 import com.mahmoudkokeh.kokremote.R
+import com.mahmoudkokeh.kokremote.hid.HidLabController
 import com.mahmoudkokeh.kokremote.hid.HidLabState
 import com.mahmoudkokeh.kokremote.hid.HostCategory
 import com.mahmoudkokeh.kokremote.hid.LinkState
 import com.mahmoudkokeh.kokremote.ui.theme.*
 
-private enum class Page { Home, Devices, Settings, AddDevice, Discovery, Connection, Details, Presentation, Computer, Terminal, Capture, Lab, Gallery }
+private enum class Page { Home, Devices, Settings, AddDevice, Discovery, Connection, Details, Presentation, Computer, MouseSettings, Terminal, Capture, Lab, Gallery }
 private data class Mode(val page: Page, val title: Int, val description: Int, val icon: Int, val mode: KokMode)
 private val modes = listOf(
     Mode(Page.Presentation, R.string.presentation, R.string.presentation_desc, KokIcons.presentation, KokMode.Presentation),
@@ -41,11 +42,67 @@ private val modes = listOf(
 )
 
 @Composable
-fun S2App(state: HidLabState, actions: DeviceActions, lab: @Composable (() -> Unit, () -> Unit) -> Unit, gallery: @Composable (() -> Unit) -> Unit) {
+fun S2App(
+    state: HidLabState,
+    actions: DeviceActions,
+    mouseController: HidLabController,
+    mouseInputAllowed: Boolean,
+    mouseInterruption: Int,
+    lab: @Composable (() -> Unit, () -> Unit) -> Unit,
+    gallery: @Composable (() -> Unit) -> Unit,
+) {
+    val context = LocalContext.current.applicationContext
+    val settings = remember(context) { context.getSharedPreferences("user_settings", Context.MODE_PRIVATE) }
+    var mousePreferences by remember(settings) { mutableStateOf(MousePreferences.load(settings)) }
+    KokHapticSettings(mousePreferences.haptics) {
+        AppDestinations(state, actions, mouseController, mouseInputAllowed, mouseInterruption, mousePreferences,
+            { mousePreferences = it; it.save(settings) }, lab, gallery)
+    }
+}
+
+@Composable
+private fun AppDestinations(
+    state: HidLabState,
+    actions: DeviceActions,
+    mouseController: HidLabController,
+    mouseInputAllowed: Boolean,
+    mouseInterruption: Int,
+    mousePreferences: MousePreferences,
+    updateMousePreferences: (MousePreferences) -> Unit,
+    lab: @Composable (() -> Unit, () -> Unit) -> Unit,
+    gallery: @Composable (() -> Unit) -> Unit,
+) {
     var page by rememberSaveable { mutableStateOf(Page.Home) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
-    val back = { page = when (page) { Page.Lab, Page.Gallery -> Page.Settings; Page.AddDevice, Page.Details -> Page.Devices; Page.Discovery -> { actions.stopDiscovery(); Page.AddDevice }; Page.Connection -> { if (state.connection == LinkState.CONNECTING || state.pairingAddress != null) actions.disconnect(); Page.Devices }; else -> Page.Home } }
-    BackHandler(page != Page.Home) { back() }
+    var returningToComputer by rememberSaveable { mutableStateOf(false) }
+    var lastComputerHost by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(page, state.mouseSession, state.connectedAddress) {
+        if (page == Page.Computer && state.mouseSession != 0L) lastComputerHost = state.connectedAddress
+    }
+    val finishDeviceFlow = {
+        page = if (returningToComputer) Page.Computer else Page.Devices
+        returningToComputer = false
+    }
+    val selectDevice: (String) -> Unit = { address ->
+        selected = address
+        actions.stopDiscovery()
+        if (state.devices.firstOrNull { it.address == address }?.bonded == true) actions.connect(address) else actions.pair(address)
+        page = Page.Connection
+    }
+    val back: () -> Unit = {
+        when (page) {
+            Page.Lab, Page.Gallery -> page = Page.Settings
+            Page.AddDevice, Page.Details -> finishDeviceFlow()
+            Page.Discovery -> { actions.stopDiscovery(); page = Page.AddDevice }
+            Page.Connection -> {
+                if (state.connection == LinkState.CONNECTING || state.pairingAddress != null) actions.disconnect()
+                finishDeviceFlow()
+            }
+            Page.MouseSettings -> page = Page.Computer
+            else -> page = Page.Home
+        }
+    }
+    BackHandler(page != Page.Home && page != Page.Computer) { back() }
     when (page) {
         Page.Lab -> lab({ page = Page.Settings }, { page = Page.Gallery })
         Page.Gallery -> gallery { page = Page.Settings }
@@ -61,8 +118,34 @@ fun S2App(state: HidLabState, actions: DeviceActions, lab: @Composable (() -> Un
         Page.AddDevice, Page.Discovery, Page.Connection, Page.Details -> KokTheme {
             DeviceDestination(page.name, state, selected, actions, back,
                 openDiscovery = { page = Page.Discovery },
-                select = { address -> selected = address; actions.stopDiscovery(); if (state.devices.firstOrNull { it.address == address }?.bonded == true) actions.connect(address) else actions.pair(address); page = Page.Connection },
-                done = { page = Page.Devices })
+                select = selectDevice,
+                done = finishDeviceFlow)
+        }
+        Page.Computer -> KokTheme(KokMode.ComputerControl) {
+            val previousHost = lastComputerHost?.takeIf { address -> state.savedHosts.any { it.address == address } }
+            ComputerControlScreen(state, mouseController, mouseInputAllowed, mouseInterruption, mousePreferences,
+                previousHost,
+                onConnect = {
+                    returningToComputer = true
+                    val pending = state.pairingAddress ?: state.targetAddress
+                    when {
+                        pending != null && (state.connection == LinkState.CONNECTING || state.pairingAddress != null) -> {
+                            selected = pending
+                            page = Page.Connection
+                        }
+                        previousHost != null && state.registered && state.connectPermission &&
+                            state.devices.any { it.address == previousHost && it.bonded } &&
+                            (state.connection == LinkState.IDLE || state.connection == LinkState.DISCONNECTED) ->
+                            selectDevice(previousHost)
+                        else -> page = Page.AddDevice
+                    }
+                },
+                onSettings = { page = Page.MouseSettings },
+                onBack = { page = Page.Home },
+            )
+        }
+        Page.MouseSettings -> KokTheme(KokMode.ComputerControl) {
+            MouseSettingsScreen(mousePreferences, updateMousePreferences, back)
         }
         else -> { val mode = modes.first { it.page == page }; KokTheme(mode.mode) { Feature(mode) { page = Page.Home } } }
     }
@@ -120,8 +203,8 @@ private fun Home(state: HidLabState, onConnect: () -> Unit, onMode: (Page) -> Un
 
 @Composable
 private fun ModeCard(mode: Mode, modifier: Modifier, onClick: () -> Unit) {
-    val haptic = LocalHapticFeedback.current
-    Surface(onClick = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick() }, modifier = modifier.heightIn(min = 148.dp), shape = RoundedCornerShape(20.dp), color = KokTheme.colors.card) {
+    val haptic = kokHapticFeedback()
+    Surface(onClick = { haptic(); onClick() }, modifier = modifier.heightIn(min = 148.dp), shape = RoundedCornerShape(20.dp), color = KokTheme.colors.card) {
         Column(Modifier.padding(16.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
                 IconTile(mode.icon, mode.mode.accent, 40.dp, 12.dp)
@@ -139,12 +222,12 @@ private fun ModeCard(mode: Mode, modifier: Modifier, onClick: () -> Unit) {
 @Composable
 private fun BottomBar(page: Page, navigate: (Page) -> Unit, modifier: Modifier = Modifier) {
     val items = listOf(Triple(Page.Home, R.string.home, R.drawable.ic_huge_home01), Triple(Page.Devices, R.string.devices, R.drawable.ic_huge_laptop), Triple(Page.Settings, R.string.settings, KokIcons.settings))
-    val haptic = LocalHapticFeedback.current
+    val haptic = kokHapticFeedback()
     Surface(modifier.fillMaxWidth().heightIn(min = 64.dp), shape = RoundedCornerShape(24.dp), color = KokTheme.colors.surface, border = BorderStroke(1.dp, KokTheme.colors.border)) {
         Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             items.forEach { (destination, label, icon) ->
                 val selected = page == destination; val color = if (selected) KokTheme.colors.brand else KokTheme.colors.secondaryText
-                Column(Modifier.weight(1f).heightIn(min = 48.dp).selectable(selected, role = Role.Tab, onClick = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); navigate(destination) }), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                Column(Modifier.weight(1f).heightIn(min = 48.dp).selectable(selected, role = Role.Tab, onClick = { haptic(); navigate(destination) }), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                     Box(Modifier.size(56.dp, 30.dp).background(if (selected) KokTheme.colors.brand.copy(alpha = .12f) else Color.Transparent, RoundedCornerShape(50)), contentAlignment = Alignment.Center) { KokIcon(icon, null, tint = color) }
                     Label(stringResource(label), 12, 16, color = color)
                 }

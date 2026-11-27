@@ -36,10 +36,14 @@ object KokMotion {
 @Composable fun KokHapticSettings(enabled: Boolean, content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalKokHaptics provides enabled, content = content)
 }
-@Composable private fun hapticAction(action: () -> Unit): () -> Unit {
+@Composable internal fun kokHapticFeedback(): () -> Unit {
     val haptic = LocalHapticFeedback.current
     val enabled = LocalKokHaptics.current
-    return { if (enabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); action() }
+    return { if (enabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+}
+@Composable private fun hapticAction(action: () -> Unit): () -> Unit {
+    val feedback = kokHapticFeedback()
+    return { feedback(); action() }
 }
 
 @Composable fun KokIcon(icon: Int, description: String?, modifier: Modifier = Modifier, size: Dp = KokIconSize.standard, tint: Color = LocalContentColor.current) {
@@ -118,9 +122,13 @@ enum class KokButtonStyle { Primary, Tonal, Outlined, Text }
 @Composable fun KokTextField(value: String, onValueChange: (String) -> Unit, label: String, error: Boolean = false) {
     OutlinedTextField(value, onValueChange, modifier = Modifier.fillMaxWidth(), label = { Text(kokText(label)) }, isError = error, shape = KokShapes.medium, textStyle = KokTypography.body)
 }
-@Composable fun KokSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) { Switch(checked, onCheckedChange) }
+@Composable fun KokSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+    Switch(checked, onCheckedChange, modifier)
+}
 @Composable fun KokCheckbox(checked: Boolean, onCheckedChange: (Boolean) -> Unit) { Checkbox(checked, onCheckedChange) }
-@Composable fun KokSlider(value: Float, onValueChange: (Float) -> Unit) { Slider(value, onValueChange) }
+@Composable fun KokSlider(value: Float, range: ClosedFloatingPointRange<Float> = 0f..1f, steps: Int = 0, onValueChange: (Float) -> Unit) {
+    Slider(value, onValueChange, valueRange = range, steps = steps)
+}
 @Composable fun KokSegmentedControl(options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(KokSpacing.xs)) {
         options.forEachIndexed { index, label ->
@@ -131,7 +139,7 @@ enum class KokButtonStyle { Primary, Tonal, Outlined, Text }
 @Composable fun KokSettingsRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(KokSpacing.small)) {
         Column(Modifier.weight(1f)) { Text(kokText(title), style = KokTypography.body); Text(kokText(subtitle), style = KokTypography.secondaryBody, color = KokTheme.colors.secondaryText) }
-        KokSwitch(checked, onChange)
+        KokSwitch(checked, onChange, Modifier.semantics { contentDescription = title })
     }
 }
 @Composable fun KokDialog(title: String, message: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {

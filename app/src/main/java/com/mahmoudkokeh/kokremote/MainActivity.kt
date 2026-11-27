@@ -11,7 +11,6 @@ import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,9 +18,9 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.saveable.rememberSaveable
 import com.mahmoudkokeh.kokremote.hid.HidLabController
 import com.mahmoudkokeh.kokremote.hid.HidLabScreen
 import com.mahmoudkokeh.kokremote.hid.LabActions
@@ -34,6 +33,9 @@ import com.mahmoudkokeh.kokremote.ui.theme.ThemeGalleryScreen
 class MainActivity : ComponentActivity() {
     private val log = LabLog()
     private lateinit var controller: HidLabController
+    private var resumed by mutableStateOf(false)
+    private var windowFocused by mutableStateOf(false)
+    private var mouseInterruption by mutableIntStateOf(0)
     private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
         log.write("Permission", "Runtime permission results: ${grants.entries.joinToString { "${it.key.substringAfterLast('.')}=${it.value}" }}")
         controller.permissionsChanged()
@@ -102,6 +104,9 @@ class MainActivity : ComponentActivity() {
                 settings = actions.settings, refresh = actions.refresh, scan = actions.startDiscovery,
                 stopDiscovery = actions.stopDiscovery, pair = actions.pair, connect = actions.connect,
                 disconnect = actions.disconnect, rename = controller::renameSaved, remove = controller::removeSaved),
+                mouseController = controller,
+                mouseInputAllowed = resumed && windowFocused,
+                mouseInterruption = mouseInterruption,
                 lab = { onBack, onGallery ->
                     KokTheme {
                         androidx.compose.foundation.layout.Column(Modifier.safeDrawingPadding()) {
@@ -140,6 +145,30 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         controller.stop()
         super.onStop()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        controller.setComputerWindowActive(windowFocused)
+    }
+
+    override fun onPause() {
+        resumed = false
+        interruptMouse()
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        windowFocused = hasFocus
+        if (!hasFocus) interruptMouse()
+        else if (::controller.isInitialized) controller.setComputerWindowActive(resumed)
+    }
+
+    private fun interruptMouse() {
+        mouseInterruption++
+        if (::controller.isInitialized) controller.setComputerWindowActive(false)
     }
 
     override fun onDestroy() {

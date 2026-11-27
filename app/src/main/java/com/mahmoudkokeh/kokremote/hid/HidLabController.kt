@@ -72,6 +72,7 @@ data class HidLabState(
     val connection: LinkState = LinkState.IDLE,
     val connectedName: String? = null,
     val connectedAddress: String? = null,
+    val mouseSession: Long = 0,
     val targetName: String? = null,
     val targetAddress: String? = null,
     val attemptAddress: String? = null,
@@ -132,6 +133,8 @@ class HidLabController(context: Context, val log: LabLog) {
     private var lastReportSummary = SystemClock.uptimeMillis()
     private var ticker: ScheduledFuture<*>? = null
     private val sender = HidReportSender(log, ::submitReport)
+    private var nextMouseSession = 0L
+    @Volatile private var computerWindow: Any? = null
     @Volatile private var closed = false
 
     private fun loadSaved(): List<SavedHost> {
@@ -202,7 +205,16 @@ class HidLabController(context: Context, val log: LabLog) {
         active = true
         if (returning) recoveryAttempts = 0
         startClock()
-        mutableState.value = mutableState.value.copy(foreground = true)
+        var session = state.value.mouseSession
+        val previousHost = host
+        if (returning && previousHost != null && state.value.registered &&
+            state.value.connection == LinkState.CONNECTED && !inputFault
+        ) {
+            val observed = hid?.getConnectionState(previousHost)
+            if (observed == BluetoothProfile.STATE_CONNECTED) session = openMouseSession()
+            else if (observed != null) observeConnectionState(previousHost, observed, "getConnectionState query on foreground")
+        }
+        mutableState.value = mutableState.value.copy(foreground = true, mouseSession = session)
         log.write("Lifecycle", "Lab foreground; initializing session")
         if (!receiverRegistered) {
             ContextCompat.registerReceiver(context, receiver, IntentFilter().apply {
@@ -606,6 +618,7 @@ class HidLabController(context: Context, val log: LabLog) {
         if (current != null && current.address != device.address) return
         when (newState) {
             BluetoothProfile.STATE_CONNECTING -> {
+                invalidateMouseSession()
                 val alreadyWatching = target?.address == device.address && state.value.connection == LinkState.CONNECTING
                 target = device
                 mutableState.value = state.value.copy(connection = LinkState.CONNECTING, targetAddress = device.address, targetName = device.name ?: "Unnamed device",
@@ -626,13 +639,16 @@ class HidLabController(context: Context, val log: LabLog) {
                 val saved = SavedHost(device.address, device.name ?: "Unnamed device", existing?.alias ?: "", hostCategory(device))
                 saveHosts(state.value.savedHosts.filterNot { it.address == device.address } + saved)
                 sender.clear()
+                if (active) sender.releaseAll()
+                val session = if (active && !inputFault) openMouseSession() else 0L
                 mutableState.value = state.value.copy(connection = LinkState.CONNECTED, connectedName = device.name ?: "Unnamed device", connectedAddress = device.address, targetName = device.name ?: "Unnamed device",
+                    mouseSession = session,
                     pairingAddress = null, connectionDiagnostic = "STATE_CONNECTED confirmed by $evidence",
                     message = "Connection confirmed by $evidence. Test host input to confirm delivery.")
-                if (active) sender.releaseAll()
             }
             BluetoothProfile.STATE_DISCONNECTING -> {
                 val alreadyDisconnecting = state.value.connection == LinkState.DISCONNECTING
+                invalidateMouseSession()
                 sender.clear()
                 mutableState.value = state.value.copy(connection = LinkState.DISCONNECTING, message = "Platform reports DISCONNECTING.")
                 if (!alreadyDisconnecting) watchDisconnection(device, generation, ++connectionRequest)
@@ -650,6 +666,7 @@ class HidLabController(context: Context, val log: LabLog) {
     fun disconnect() = enqueue("Connection") { disconnectInternal() }
 
     private fun disconnectInternal() {
+        invalidateMouseSession()
         rejectConnections = true
         pendingBond = null; bondIssued = false; ++bondOperation
         mutableState.value = state.value.copy(pairingAddress = null)
@@ -698,12 +715,56 @@ class HidLabController(context: Context, val log: LabLog) {
         if (state.value.inputReady && !closed && dx.isFinite() && dy.isFinite()) sender.queueMove(dx, dy)
     }
 
+    private fun openMouseSession(): Long = (++nextMouseSession).also(sender::setComputerSession)
+
+    private fun invalidateMouseSession() {
+        sender.setComputerSession(0)
+        mutableState.value = state.value.copy(mouseSession = 0)
+    }
+
+    fun computerMotion(session: Long, dx: Float, dy: Float, wheel: Float, pan: Float) {
+        if (!closed && computerWindow != null) sender.queueComputerMotion(session, dx, dy, wheel, pan)
+    }
+
+    fun setComputerWindowActive(active: Boolean) {
+        if (active == (computerWindow != null)) return
+        computerWindow = if (active) Any() else null
+        if (!active) cancelComputerMouse(state.value.mouseSession)
+    }
+
+    fun computerClick(session: Long, button: MouseButtonMask) =
+        computerEdge(session) { sender.computerTap(button) }
+
+    fun computerButtons(session: Long, mask: Int, discardMotion: Boolean = false) =
+        computerEdge(session, discardMotion) { sender.setMouseButtons(mask) }
+
+    // Keep movement ordered at gesture boundaries and end any previous synthetic click.
+    fun beginComputerMotion(session: Long) = computerEdge(session) { sender.endTapBeforeMotion() }
+
+    fun cancelComputerMouse(session: Long) =
+        computerEdge(session, discardMotion = true, allowUnfocused = true) { sender.cancelComputerMouse() }
+
+    private fun computerEdge(
+        session: Long,
+        discardMotion: Boolean = false,
+        allowUnfocused: Boolean = false,
+        action: () -> Unit,
+    ) {
+        val window = computerWindow
+        if (!allowUnfocused && window == null) return
+        sender.stageComputerEdge(session, discardMotion, { enqueue("Mouse", it) },
+            { (allowUnfocused || window === computerWindow) &&
+                state.value.mouseSession == session && state.value.inputReady && !inputFault },
+            action)
+    }
+
     private fun input(category: String, action: () -> Unit) = enqueue(category) {
         if (state.value.inputReady && !inputFault) action()
         else log.write(category, "Input ignored: no registered, foreground, connected host", LogLevel.WARNING)
     }
 
     private fun submitReport(id: Byte, bytes: ByteArray, quiet: Boolean): Boolean {
+        if (inputFault && !cleaning) return false
         val proxy = hid ?: return false
         val device = host ?: return false
         val result = try {
@@ -718,6 +779,7 @@ class HidLabController(context: Context, val log: LabLog) {
             if (result) LogLevel.INFO else LogLevel.ERROR)
         if (!result && !inputFault && !cleaning) {
             inputFault = true
+            invalidateMouseSession()
             enqueue("Report") {
                 if (inputFault && host != null) fail("Report", "HID report submission failed. Input stopped; reset and reconnect manually.")
             }
@@ -735,6 +797,7 @@ class HidLabController(context: Context, val log: LabLog) {
                 message = if (registered) "HID registration confirmed. Pair or select a host, then Connect."
                     else "HID registration lost. Keep app visible; close other HID apps and Reset Session.")
             if (!registered) {
+                invalidateMouseSession()
                 ++connectionRequest
                 sender.clear(); host = null; target = null
                 mutableState.value = state.value.copy(connection = LinkState.DISCONNECTED, connectedName = null, connectedAddress = null,
@@ -798,6 +861,7 @@ class HidLabController(context: Context, val log: LabLog) {
 
     private fun disconnected(message: String) {
         ++connectionRequest
+        invalidateMouseSession()
         // Incoming HID is allowed unless the user explicitly cancelled/disconnected it.
         sender.clear(); host = null; target = null
         mutableState.value = state.value.copy(connection = LinkState.DISCONNECTED, connectedName = null, connectedAddress = null, message = message)
@@ -811,6 +875,7 @@ class HidLabController(context: Context, val log: LabLog) {
 
     private fun cleanup(reason: String) {
         cleaning = true
+        invalidateMouseSession()
         ++generation; ++connectionRequest
         ++registrationEpoch; ++bondOperation
         pendingBond = null; bondIssued = false
@@ -854,6 +919,7 @@ class HidLabController(context: Context, val log: LabLog) {
 
     fun stop() = enqueue("Lifecycle") {
         active = false
+        invalidateMouseSession()
         ticker?.cancel(false); ticker = null
         mutableState.value = state.value.copy(foreground = false)
         cleanupCall("stopDiscovery") { stopDiscoveryInternal() }
@@ -969,7 +1035,7 @@ class HidLabController(context: Context, val log: LabLog) {
             val now = SystemClock.uptimeMillis()
             if (now - lastReportSummary >= 1000) {
                 if (quietSuccess + quietFailure > 0) log.write("Report",
-                    "Mouse movement/idle/scroll submissions over interval: accepted=$quietSuccess failed=$quietFailure; host delivery unconfirmed",
+                    "Mouse movement/scroll submissions over interval: accepted=$quietSuccess failed=$quietFailure; host delivery unconfirmed",
                     if (quietFailure == 0) LogLevel.INFO else LogLevel.ERROR)
                 quietSuccess = 0; quietFailure = 0; lastReportSummary = now
             }
