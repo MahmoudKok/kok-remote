@@ -55,6 +55,53 @@ private val ShortcutHeight = 72.dp
 private val SmallLabel = KokTypography.secondaryBody.copy(fontSize = 12.sp, lineHeight = 18.sp)
 
 @Composable
+internal fun PresentationTouchpadScreen(
+    state: HidLabState,
+    controller: HidLabController,
+    inputAllowed: Boolean,
+    interruption: Int,
+    preferences: MousePreferences,
+    previousHost: Boolean,
+    onConnect: () -> Unit,
+    onSettings: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val connected = state.inputReady && state.mouseSession != 0L
+    val enabled = connected && inputAllowed
+    val mouse = remember(controller, state.mouseSession, interruption, enabled) {
+        if (enabled) ComputerMouseInput(controller, state.mouseSession) else null
+    }
+    DisposableEffect(mouse) {
+        onDispose { mouse?.dispose() }
+    }
+    fun leave(action: () -> Unit) {
+        mouse?.dispose()
+        action()
+    }
+    BackHandler { leave(onBack) }
+    val connecting = state.connection == LinkState.CONNECTING || state.pairingAddress != null
+    Column(
+        Modifier.fillMaxSize().background(KokTheme.colors.background).safeDrawingPadding()
+            .padding(horizontal = KokSpacing.large),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        ComputerTopBar(R.string.mouse_touchpad, { leave(onBack) }, settings = { leave(onSettings) }, titleSize = 26.sp)
+        BoxWithConstraints(Modifier.weight(1f).widthIn(max = 680.dp).fillMaxWidth()) {
+            val padHeight = (maxHeight - 104.dp).coerceIn(112.dp, 460.dp)
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = KokSpacing.large),
+                verticalArrangement = Arrangement.spacedBy(KokSpacing.medium),
+            ) {
+                TouchSurface(mouse, connected, preferences, Modifier.fillMaxWidth().height(padHeight)) {
+                    DisconnectedPad(connecting, previousHost) { leave(onConnect) }
+                }
+                MouseButtons(mouse)
+            }
+        }
+    }
+}
+
+@Composable
 internal fun ComputerControlScreen(
     state: HidLabState,
     controller: HidLabController,
@@ -208,12 +255,14 @@ internal fun ComputerTopBar(
     val feedback = kokHapticFeedback()
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = { onBack(); feedback() }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
-            KokIcon(
-                if (fullscreen) R.drawable.ic_huge_minimize_screen else R.drawable.ic_huge_arrow_left01,
-                stringResource(if (fullscreen) R.string.mouse_exit_fullscreen else R.string.back),
-                modifier = Modifier.rotate(if (!fullscreen && rtl) 180f else 0f),
-                tint = KokTheme.colors.accent,
-            )
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                KokIcon(
+                    if (fullscreen) R.drawable.ic_huge_minimize_screen else R.drawable.ic_huge_arrow_left01,
+                    stringResource(if (fullscreen) R.string.mouse_exit_fullscreen else R.string.back),
+                    modifier = Modifier.rotate(if (!fullscreen && rtl) 180f else 0f),
+                    tint = KokTheme.colors.accent,
+                )
+            }
         }
         Text(kokText(stringResource(title)), Modifier.weight(1f).padding(horizontal = KokSpacing.small),
             style = KokTypography.screenTitle.copy(fontSize = titleSize), color = KokTheme.colors.primaryText)
@@ -224,7 +273,11 @@ internal fun ComputerTopBar(
 }
 
 @Composable
-internal fun ComputerDeviceSummary(state: HidLabState, connected: Boolean) {
+internal fun ComputerDeviceSummary(
+    state: HidLabState,
+    connected: Boolean,
+    status: Int = if (connected) R.string.connected else R.string.disconnected,
+) {
     val saved = state.savedHosts.firstOrNull { it.address == state.connectedAddress }
     val name = if (connected) saved?.alias?.ifBlank { saved.name }
         ?: state.connectedName ?: stringResource(R.string.connected_device) else stringResource(R.string.no_device)
@@ -239,7 +292,7 @@ internal fun ComputerDeviceSummary(state: HidLabState, connected: Boolean) {
             Text(kokText(name), style = KokTypography.body.copy(fontWeight = FontWeight.SemiBold),
                 color = KokTheme.colors.primaryText)
             Text(
-                kokText(stringResource(if (connected) R.string.connected else R.string.disconnected)),
+                kokText(stringResource(status)),
                 style = SmallLabel, color = if (connected) KokTheme.colors.success.foreground else KokTheme.colors.secondaryText,
             )
         }

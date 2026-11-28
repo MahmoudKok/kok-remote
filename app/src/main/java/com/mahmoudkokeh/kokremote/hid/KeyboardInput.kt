@@ -20,8 +20,7 @@ internal class KeyboardInput(val connection: Long, val window: Any) {
     @Volatile var cancelRequested = false
         private set
 
-    fun reserve(count: Int, repeat: Boolean): Boolean {
-        val limit = if (repeat) 1 else 32
+    fun reserve(count: Int, limit: Int): Boolean {
         while (!closed) {
             val queued = pending.get()
             if (queued < 0 || count > limit - queued) return false

@@ -33,7 +33,19 @@ import com.mahmoudkokeh.kokremote.hid.HostCategory
 import com.mahmoudkokeh.kokremote.hid.LinkState
 import com.mahmoudkokeh.kokremote.ui.theme.*
 
-private enum class Page { Home, Devices, Settings, AddDevice, Discovery, Connection, Details, Presentation, Computer, MouseSettings, Keyboard, KeyboardSettings, AirMouse, AirMouseSettings, Terminal, Capture, Lab, Gallery }
+private enum class Page {
+    Home, Devices, Settings, AddDevice, Discovery, Connection, Details,
+    Presentation, PresentationSettings, PresentationTouchpad, PresentationMouseSettings,
+    PresentationAir, PresentationAirSettings,
+    Computer, MouseSettings, Keyboard, KeyboardSettings, AirMouse, AirMouseSettings,
+    Terminal, Capture, Lab, Gallery;
+
+    val isPresentation get() = when (this) {
+        Presentation, PresentationSettings, PresentationTouchpad, PresentationMouseSettings,
+        PresentationAir, PresentationAirSettings -> true
+        else -> false
+    }
+}
 private data class Mode(val page: Page, val title: Int, val description: Int, val icon: Int, val mode: KokMode)
 private val modes = listOf(
     Mode(Page.Presentation, R.string.presentation, R.string.presentation_desc, KokIcons.presentation, KokMode.Presentation),
@@ -49,6 +61,9 @@ fun S2App(
     mouseController: HidLabController,
     mouseInputAllowed: Boolean,
     mouseInterruption: Int,
+    presentationForeground: Boolean,
+    setPresentationVolumeKey: (((Boolean) -> Boolean)?) -> Unit,
+    setPresentationAwake: (Boolean) -> Unit,
     lab: @Composable (() -> Unit, () -> Unit) -> Unit,
     gallery: @Composable (() -> Unit) -> Unit,
 ) {
@@ -57,11 +72,14 @@ fun S2App(
     var mousePreferences by remember(settings) { mutableStateOf(MousePreferences.load(settings)) }
     var keyboardPreferences by remember(settings) { mutableStateOf(KeyboardPreferences.load(settings)) }
     var airMousePreferences by remember(settings) { mutableStateOf(AirMousePreferences.load(settings)) }
+    var presentationPreferences by remember(settings) { mutableStateOf(PresentationPreferences.load(settings)) }
     KokHapticSettings(mousePreferences.haptics) {
         AppDestinations(state, actions, mouseController, mouseInputAllowed, mouseInterruption, mousePreferences,
             { mousePreferences = it; it.save(settings) }, keyboardPreferences,
             { keyboardPreferences = it; it.save(settings) }, airMousePreferences,
-            { airMousePreferences = it; it.save(settings) }, lab, gallery)
+            { airMousePreferences = it; it.save(settings) }, presentationPreferences,
+            { presentationPreferences = it; it.save(settings) },
+            presentationForeground, setPresentationVolumeKey, setPresentationAwake, lab, gallery)
     }
 }
 
@@ -78,6 +96,11 @@ private fun AppDestinations(
     updateKeyboardPreferences: (KeyboardPreferences) -> Unit,
     airMousePreferences: AirMousePreferences,
     updateAirMousePreferences: (AirMousePreferences) -> Unit,
+    presentationPreferences: PresentationPreferences,
+    updatePresentationPreferences: (PresentationPreferences) -> Unit,
+    presentationForeground: Boolean,
+    setPresentationVolumeKey: (((Boolean) -> Boolean)?) -> Unit,
+    setPresentationAwake: (Boolean) -> Unit,
     lab: @Composable (() -> Unit, () -> Unit) -> Unit,
     gallery: @Composable (() -> Unit) -> Unit,
 ) {
@@ -86,10 +109,26 @@ private fun AppDestinations(
     var deviceReturn by rememberSaveable { mutableStateOf(Page.Devices) }
     var lastComputerHost by rememberSaveable { mutableStateOf<String?>(null) }
     var keyboardMode by rememberSaveable { mutableStateOf(keyboardPreferences.mode) }
+    var lastPresentationHost by rememberSaveable { mutableStateOf<String?>(null) }
+    val presentationTimer = rememberPresentationTimer()
     val destinationState = rememberSaveableStateHolder()
-    LaunchedEffect(page, state.mouseSession, state.connectedAddress) {
+    val presentationActive = page.isPresentation ||
+        (deviceReturn.isPresentation && page in setOf(Page.AddDevice, Page.Discovery, Page.Connection))
+    PresentationTimerAlerts(presentationTimer, presentationActive && presentationForeground)
+    val keepAwake = presentationForeground && presentationPreferences.keepAwake && when (page) {
+        Page.Presentation, Page.PresentationTouchpad, Page.PresentationAir -> true
+        else -> false
+    }
+    DisposableEffect(setPresentationAwake, keepAwake) {
+        setPresentationAwake(keepAwake)
+        onDispose { if (keepAwake) setPresentationAwake(false) }
+    }
+    LaunchedEffect(page, presentationActive, state.mouseSession, state.connectedAddress) {
         if ((page == Page.Computer || page == Page.Keyboard || page == Page.AirMouse) && state.mouseSession != 0L) {
             lastComputerHost = state.connectedAddress
+        }
+        if (presentationActive && state.inputReady && state.mouseSession != 0L) {
+            lastPresentationHost = state.connectedAddress
         }
     }
     val finishDeviceFlow = {
@@ -103,7 +142,8 @@ private fun AppDestinations(
         page = Page.Connection
     }
     val previousHost = lastComputerHost?.takeIf { address -> state.savedHosts.any { it.address == address } }
-    val openComputerConnection: (Page) -> Unit = { returnTo ->
+    val presentationHost = lastPresentationHost?.takeIf { address -> state.savedHosts.any { it.address == address } }
+    fun openControlConnection(returnTo: Page, knownHost: String? = previousHost) {
         deviceReturn = returnTo
         val pending = state.pairingAddress ?: state.targetAddress
         when {
@@ -111,10 +151,10 @@ private fun AppDestinations(
                 selected = pending
                 page = Page.Connection
             }
-            previousHost != null && state.registered && state.connectPermission &&
-                state.devices.any { it.address == previousHost && it.bonded } &&
+            knownHost != null && state.registered && state.connectPermission &&
+                state.devices.any { it.address == knownHost && it.bonded } &&
                 (state.connection == LinkState.IDLE || state.connection == LinkState.DISCONNECTED) ->
-                selectDevice(previousHost)
+                selectDevice(knownHost)
             else -> page = Page.AddDevice
         }
     }
@@ -131,10 +171,14 @@ private fun AppDestinations(
             Page.KeyboardSettings -> page = Page.Keyboard
             Page.AirMouseSettings -> page = Page.AirMouse
             Page.AirMouse -> page = Page.Computer
+            Page.PresentationSettings -> page = Page.Presentation
+            Page.PresentationMouseSettings -> page = Page.PresentationTouchpad
+            Page.PresentationAirSettings -> page = Page.PresentationAir
             else -> page = Page.Home
         }
     }
-    BackHandler(page != Page.Home && page != Page.Computer && page != Page.Keyboard && page != Page.AirMouse) { back() }
+    BackHandler(page !in setOf(Page.Home, Page.Computer, Page.Keyboard, Page.AirMouse,
+        Page.Presentation, Page.PresentationTouchpad, Page.PresentationAir)) { back() }
     when (page) {
         Page.Lab -> lab({ page = Page.Settings }, { page = Page.Gallery })
         Page.Gallery -> gallery { page = Page.Settings }
@@ -153,11 +197,47 @@ private fun AppDestinations(
                 select = selectDevice,
                 done = finishDeviceFlow)
         }
+        Page.Presentation -> KokTheme(KokMode.Presentation) {
+            destinationState.SaveableStateProvider(Page.Presentation.name) {
+                PresentationScreen(
+                    state, mouseController, mouseInputAllowed, mouseInterruption,
+                    presentationPreferences, presentationTimer, presentationHost != null, setPresentationVolumeKey,
+                    onConnect = { openControlConnection(Page.Presentation, presentationHost) },
+                    onSettings = { page = Page.PresentationSettings },
+                    onTouchpad = { page = Page.PresentationTouchpad },
+                    onAirMouse = { page = Page.PresentationAir },
+                    onBack = { page = Page.Home })
+            }
+        }
+        Page.PresentationSettings -> KokTheme(KokMode.Presentation) {
+            PresentationSettingsScreen(
+                presentationPreferences, updatePresentationPreferences, mousePreferences.haptics,
+                { updateMousePreferences(mousePreferences.copy(haptics = it)) }, back,
+            )
+        }
+        Page.PresentationTouchpad -> KokTheme(KokMode.Presentation) {
+            PresentationTouchpadScreen(state, mouseController, mouseInputAllowed, mouseInterruption, mousePreferences,
+                presentationHost != null, onConnect = { openControlConnection(Page.PresentationTouchpad, presentationHost) },
+                onSettings = { page = Page.PresentationMouseSettings }, onBack = { page = Page.Presentation })
+        }
+        Page.PresentationMouseSettings -> KokTheme(KokMode.Presentation) {
+            MouseSettingsScreen(mousePreferences, updateMousePreferences, back)
+        }
+        Page.PresentationAir -> KokTheme(KokMode.Presentation) {
+            AirMouseScreen(state, mouseController, mouseInputAllowed, mouseInterruption, airMousePreferences,
+                updateAirMousePreferences, presentationHost != null,
+                onConnect = { openControlConnection(Page.PresentationAir, presentationHost) },
+                onSettings = { page = Page.PresentationAirSettings }, onBack = { page = Page.Presentation })
+        }
+        Page.PresentationAirSettings -> KokTheme(KokMode.Presentation) {
+            AirMouseSettingsScreen(airMousePreferences, updateAirMousePreferences, mousePreferences.haptics,
+                { updateMousePreferences(mousePreferences.copy(haptics = it)) }, back)
+        }
         Page.Computer -> KokTheme(KokMode.ComputerControl) {
             destinationState.SaveableStateProvider(Page.Computer.name) {
                 ComputerControlScreen(state, mouseController, mouseInputAllowed, mouseInterruption, mousePreferences,
                     previousHost,
-                    onConnect = { openComputerConnection(Page.Computer) },
+                    onConnect = { openControlConnection(Page.Computer) },
                     onSettings = { page = Page.MouseSettings },
                     onKeyboard = { keyboardMode = keyboardPreferences.mode; page = Page.Keyboard },
                     onAirMouse = { page = Page.AirMouse },
@@ -172,7 +252,7 @@ private fun AppDestinations(
             destinationState.SaveableStateProvider(Page.Keyboard.name) {
                 KeyboardScreen(state, mouseController, mouseInputAllowed, mouseInterruption, keyboardMode,
                     { keyboardMode = it }, keyboardPreferences.layout, previousHost != null,
-                    onConnect = { openComputerConnection(Page.Keyboard) },
+                    onConnect = { openControlConnection(Page.Keyboard) },
                     onSettings = { page = Page.KeyboardSettings },
                     onBack = { page = Page.Computer })
             }
@@ -184,7 +264,7 @@ private fun AppDestinations(
         Page.AirMouse -> KokTheme(KokMode.ComputerControl) {
             AirMouseScreen(state, mouseController, mouseInputAllowed, mouseInterruption, airMousePreferences,
                 updateAirMousePreferences, previousHost != null,
-                onConnect = { openComputerConnection(Page.AirMouse) },
+                onConnect = { openControlConnection(Page.AirMouse) },
                 onSettings = { page = Page.AirMouseSettings },
                 onBack = back,
             )

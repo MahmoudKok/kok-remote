@@ -89,7 +89,8 @@ data class HidLabState(
  * start/stop track activity visibility. onStop releases input but does not unregister HID:
  * system permission/discoverability/pairing dialogs can stop the activity. Android may still
  * revoke registration; recovery is bounded and only attempted when the activity is visible.
- * close (onDestroy) drains cleanup and terminates the worker.
+ * Configuration changes retain the controller. Final activity destruction drains cleanup
+ * and terminates the worker.
  */
 @SuppressLint("MissingPermission")
 class HidLabController(context: Context, val log: LabLog) {
@@ -779,12 +780,13 @@ class HidLabController(context: Context, val log: LabLog) {
 
     internal fun submitKeyboard(
         owner: KeyboardInput, strokes: List<KeyboardStroke>, bulk: Boolean = false, repeat: Boolean = false,
+        pendingLimit: Int = if (repeat) 1 else 32,
     ): Boolean {
         val current = state.value
         if (closed || owner.closed || owner.window !== computerWindow || owner.connection != current.mouseSession ||
             !current.inputReady || strokes.isEmpty() || strokes.size > MAX_KEYBOARD_TEXT
         ) return false
-        val accepted = if (bulk) owner.beginSubmission() else owner.reserve(strokes.size, repeat)
+        val accepted = if (bulk) owner.beginSubmission() else owner.reserve(strokes.size, pendingLimit)
         if (!accepted) return false
         enqueue("Keyboard") {
             if (keyboardReady(owner) && (!bulk || !owner.cancelRequested)) {

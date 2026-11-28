@@ -8,6 +8,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -31,11 +32,13 @@ import com.mahmoudkokeh.kokremote.ui.theme.KokTheme
 import com.mahmoudkokeh.kokremote.ui.theme.ThemeGalleryScreen
 
 class MainActivity : ComponentActivity() {
-    private val log = LabLog()
     private lateinit var controller: HidLabController
+    private val log get() = controller.log
     private var resumed by mutableStateOf(false)
     private var windowFocused by mutableStateOf(false)
     private var mouseInterruption by mutableIntStateOf(0)
+    private var presentationVolumeKey: ((Boolean) -> Boolean)? = null
+    private val capturedVolumeKeys = mutableSetOf<Pair<Int, Int>>()
     private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
         log.write("Permission", "Runtime permission results: ${grants.entries.joinToString { "${it.key.substringAfterLast('.')}=${it.value}" }}")
         controller.permissionsChanged()
@@ -49,6 +52,7 @@ class MainActivity : ComponentActivity() {
         controller.permissionsChanged()
     }
 
+    @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         setTheme(R.style.Theme_KokRemote)
         super.onCreate(savedInstanceState)
@@ -56,10 +60,11 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        controller = HidLabController(this, log)
-        log.write("Application", "Kok Remote HID Lab initialized; Android API ${Build.VERSION.SDK_INT}; ${Build.MANUFACTURER} ${Build.MODEL}; build=${Build.DISPLAY}")
-        log.write("Application", "Pairing fix v2; retained scan results + direct per-device pairing; HID connection deadline=30s. No auto reconnect. Report submission does not prove host delivery.")
+        controller = (lastCustomNonConfigurationInstance as? HidLabController)
+            ?: HidLabController(this, LabLog()).also {
+                it.log.write("Application", "Kok Remote HID Lab initialized; Android API ${Build.VERSION.SDK_INT}; ${Build.MANUFACTURER} ${Build.MODEL}; build=${Build.DISPLAY}")
+                it.log.write("Application", "Pairing fix v2; retained scan results + direct per-device pairing; HID connection deadline=30s. No auto reconnect. Report submission does not prove host delivery.")
+            }
         val actions = LabActions(
             reset = controller::reset,
             permissions = ::requestPermissions,
@@ -107,6 +112,9 @@ class MainActivity : ComponentActivity() {
                 mouseController = controller,
                 mouseInputAllowed = resumed && windowFocused,
                 mouseInterruption = mouseInterruption,
+                presentationForeground = resumed,
+                setPresentationVolumeKey = ::setPresentationVolumeKey,
+                setPresentationAwake = ::setPresentationAwake,
                 lab = { onBack, onGallery ->
                     KokTheme {
                         androidx.compose.foundation.layout.Column(Modifier.safeDrawingPadding()) {
@@ -118,6 +126,34 @@ class MainActivity : ComponentActivity() {
                 gallery = { onBack -> KokTheme { ThemeGalleryScreen(onBack = onBack) } },
             )
         }
+    }
+
+    private fun setPresentationVolumeKey(handler: ((Boolean) -> Boolean)?) {
+        presentationVolumeKey = handler
+    }
+
+    private fun setPresentationAwake(enabled: Boolean) {
+        val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        if (enabled) window.addFlags(flag) else window.clearFlags(flag)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val up = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP
+        if (!up && event.keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) return super.dispatchKeyEvent(event)
+        val key = event.deviceId to event.keyCode
+        when (event.action) {
+            KeyEvent.ACTION_DOWN -> {
+                if (event.repeatCount == 0) {
+                    capturedVolumeKeys.remove(key)
+                    if (resumed && windowFocused && presentationVolumeKey?.invoke(up) == true) {
+                        capturedVolumeKeys.add(key)
+                        return true
+                    }
+                } else if (key in capturedVolumeKeys) return true
+            }
+            KeyEvent.ACTION_UP -> if (capturedVolumeKeys.remove(key)) return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     private fun requestPermissions() = safely("Permission") {
@@ -171,8 +207,11 @@ class MainActivity : ComponentActivity() {
         if (::controller.isInitialized) controller.setComputerWindowActive(false)
     }
 
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun onRetainCustomNonConfigurationInstance(): Any = controller
+
     override fun onDestroy() {
-        controller.close()
+        if (!isChangingConfigurations) controller.close()
         super.onDestroy()
     }
 }
