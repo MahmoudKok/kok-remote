@@ -1,10 +1,13 @@
 package com.mahmoudkokeh.kokremote
 
 import android.Manifest
+import android.app.AlertDialog
 import android.bluetooth.BluetoothAdapter
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -21,24 +24,37 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
 import com.mahmoudkokeh.kokremote.hid.HidLabController
 import com.mahmoudkokeh.kokremote.hid.HidLabScreen
 import com.mahmoudkokeh.kokremote.hid.LabActions
 import com.mahmoudkokeh.kokremote.hid.LabLog
+import com.mahmoudkokeh.kokremote.lan.LanController
 import com.mahmoudkokeh.kokremote.ui.s2.S2App
 import com.mahmoudkokeh.kokremote.ui.s2.DeviceActions
 import com.mahmoudkokeh.kokremote.ui.theme.KokTheme
 import com.mahmoudkokeh.kokremote.ui.theme.ThemeGalleryScreen
 
 class MainActivity : ComponentActivity() {
+    private data class Controllers(val hid: HidLabController, val lan: LanController)
     private lateinit var controller: HidLabController
+    private lateinit var lan: LanController
     private val log get() = controller.log
     private var resumed by mutableStateOf(false)
     private var windowFocused by mutableStateOf(false)
     private var mouseInterruption by mutableIntStateOf(0)
     private var presentationVolumeKey: ((Boolean) -> Boolean)? = null
     private val capturedVolumeKeys = mutableSetOf<Pair<Int, Int>>()
+    private val lanPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val started = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        lan.setForeground(started)
+        val permission = lan.missingLanPermission()
+        if (started && !granted && permission != null && !shouldShowRequestPermissionRationale(permission)) {
+            openAppPermissionSettings()
+        }
+    }
     private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
         log.write("Permission", "Runtime permission results: ${grants.entries.joinToString { "${it.key.substringAfterLast('.')}=${it.value}" }}")
         controller.permissionsChanged()
@@ -60,11 +76,17 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
-        controller = (lastCustomNonConfigurationInstance as? HidLabController)
+        val retained = lastCustomNonConfigurationInstance as? Controllers
+        controller = retained?.hid
             ?: HidLabController(this, LabLog()).also {
                 it.log.write("Application", "Kok Remote HID Lab initialized; Android API ${Build.VERSION.SDK_INT}; ${Build.MANUFACTURER} ${Build.MODEL}; build=${Build.DISPLAY}")
                 it.log.write("Application", "Pairing fix v2; retained scan results + direct per-device pairing; HID connection deadline=30s. No auto reconnect. Report submission does not prove host delivery.")
             }
+        val hid = controller
+        lan = retained?.lan ?: LanController(applicationContext) {
+            hid.setComputerWindowActive(false)
+            hid.releaseInputs()
+        }
         val actions = LabActions(
             reset = controller::reset,
             permissions = ::requestPermissions,
@@ -104,6 +126,11 @@ class MainActivity : ComponentActivity() {
         setContent {
             val state by controller.state.collectAsState()
             val entries by log.entries.collectAsState()
+            val lanState by lan.state.collectAsState()
+            SideEffect {
+                controller.setComputerWindowActive(resumed && windowFocused && !lan.state.value.wifiSelected)
+                lan.observeBluetooth(state.connectedAddress.takeIf { state.connection == com.mahmoudkokeh.kokremote.hid.LinkState.CONNECTED })
+            }
             S2App(state, DeviceActions(
                 permissions = actions.permissions, enable = actions.enableBluetooth, discoverable = actions.discoverable,
                 settings = actions.settings, refresh = actions.refresh, scan = actions.startDiscovery,
@@ -115,6 +142,9 @@ class MainActivity : ComponentActivity() {
                 presentationForeground = resumed,
                 setPresentationVolumeKey = ::setPresentationVolumeKey,
                 setPresentationAwake = ::setPresentationAwake,
+                lan = lan,
+                lanState = lanState,
+                requestLanPermission = ::requestLanPermission,
                 lab = { onBack, onGallery ->
                     KokTheme {
                         androidx.compose.foundation.layout.Column(Modifier.safeDrawingPadding()) {
@@ -167,6 +197,39 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun requestLanPermission() {
+        val permission = lan.missingLanPermission()
+        if (permission == null) {
+            lan.setForeground(true)
+            return
+        }
+        @Suppress("DEPRECATION")
+        val declared = packageManager.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS).requestedPermissions
+        if (declared?.contains(permission) != true) {
+            AlertDialog.Builder(this).setMessage(R.string.lan_permission_missing_from_build)
+                .setPositiveButton(android.R.string.ok, null).show()
+            return
+        }
+        val preferences = getPreferences(MODE_PRIVATE)
+        val requestKey = "requested_lan_$permission"
+        val launch = {
+            preferences.edit().putBoolean(requestKey, true).apply()
+            lanPermissionLauncher.launch(permission)
+        }
+        when {
+            shouldShowRequestPermissionRationale(permission) ->
+                AlertDialog.Builder(this).setMessage(R.string.lan_permission_rationale)
+                    .setPositiveButton(android.R.string.ok) { _, _ -> launch() }
+                    .setNegativeButton(android.R.string.cancel, null).show()
+            preferences.getBoolean(requestKey, false) -> openAppPermissionSettings()
+            else -> launch()
+        }
+    }
+
+    private fun openAppPermissionSettings() {
+        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+    }
+
     private fun safely(component: String, action: () -> Unit) {
         try { action() } catch (error: Exception) {
             controller.systemError(component, error)
@@ -176,9 +239,11 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         controller.start()
+        lan.setForeground(true)
     }
 
     override fun onStop() {
+        if (!isChangingConfigurations) lan.setForeground(false)
         controller.stop()
         super.onStop()
     }
@@ -186,7 +251,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumed = true
-        controller.setComputerWindowActive(windowFocused)
+        lan.setForeground(true)
+        updateInputWindow()
     }
 
     override fun onPause() {
@@ -199,19 +265,29 @@ class MainActivity : ComponentActivity() {
         super.onWindowFocusChanged(hasFocus)
         windowFocused = hasFocus
         if (!hasFocus) interruptMouse()
-        else if (::controller.isInitialized) controller.setComputerWindowActive(resumed)
+        else if (::controller.isInitialized) updateInputWindow()
     }
 
     private fun interruptMouse() {
         mouseInterruption++
         if (::controller.isInitialized) controller.setComputerWindowActive(false)
+        if (::lan.isInitialized) lan.setWindow(false)
+    }
+
+    private fun updateInputWindow() {
+        val active = resumed && windowFocused
+        controller.setComputerWindowActive(active && !lan.state.value.wifiSelected)
+        lan.setWindow(active)
     }
 
     @Suppress("OVERRIDE_DEPRECATION")
-    override fun onRetainCustomNonConfigurationInstance(): Any = controller
+    override fun onRetainCustomNonConfigurationInstance(): Any = Controllers(controller, lan)
 
     override fun onDestroy() {
-        if (!isChangingConfigurations) controller.close()
+        if (!isChangingConfigurations) {
+            lan.close()
+            controller.close()
+        }
         super.onDestroy()
     }
 }

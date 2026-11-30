@@ -22,16 +22,16 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mahmoudkokeh.kokremote.R
-import com.mahmoudkokeh.kokremote.hid.HidLabController
-import com.mahmoudkokeh.kokremote.hid.HidLabState
+import com.mahmoudkokeh.kokremote.input.RemoteInput
+import com.mahmoudkokeh.kokremote.input.RemoteControlState
 import com.mahmoudkokeh.kokremote.hid.LinkState
 import com.mahmoudkokeh.kokremote.ui.theme.*
 import kotlinx.coroutines.delay
 
 @Composable
 internal fun AirMouseScreen(
-    state: HidLabState,
-    controller: HidLabController,
+    state: RemoteControlState,
+    controller: RemoteInput,
     inputAllowed: Boolean,
     interruption: Int,
     preferences: AirMousePreferences,
@@ -42,15 +42,15 @@ internal fun AirMouseScreen(
     onBack: () -> Unit,
 ) {
     val view = LocalView.current
-    val connected = state.inputReady && state.mouseSession != 0L
+    val connected = state.mouse
     val enabled = connected && inputAllowed
     var resetButtons by remember { mutableIntStateOf(0) }
-    val mouse = remember(controller, state.mouseSession, interruption, enabled, resetButtons) {
-        if (enabled) ComputerMouseInput(controller, state.mouseSession) else null
+    val mouse = remember(controller, state.session, interruption, enabled, resetButtons) {
+        if (enabled) ComputerMouseInput(controller, state.session) else null
     }
     val currentMouse by rememberUpdatedState(mouse)
-    val tracker = remember(view, controller, state.mouseSession, interruption, enabled) {
-        AirMouseMotion(view, controller, state.mouseSession) {
+    val tracker = remember(view, controller, state.session, interruption, enabled) {
+        AirMouseMotion(view, controller, state.session) {
             currentMouse?.dispose()
             resetButtons++
         }
@@ -96,7 +96,7 @@ internal fun AirMouseScreen(
 
 @Composable
 private fun AirMouseContent(
-    state: HidLabState,
+    state: RemoteControlState,
     connected: Boolean,
     inputEnabled: Boolean,
     supported: Boolean,
@@ -123,7 +123,9 @@ private fun AirMouseContent(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = KokSpacing.large),
             verticalArrangement = Arrangement.spacedBy(KokSpacing.large),
         ) {
-            ComputerDeviceSummary(state, connected)
+            ComputerDeviceSummary(state, connected,
+                if (state.wifi && state.connection == LinkState.CONNECTED && !connected) R.string.lan_input_denied
+                else if (connected) R.string.connected else R.string.disconnected)
             if (!connected) {
                 KokButton(
                     stringResource(if (previousHost) R.string.mouse_reconnect else R.string.connect_device),
@@ -216,7 +218,7 @@ private fun AirMouseMotionCard(state: AirMouseTrackingState, supported: Boolean,
 @Composable
 private fun AirMousePreview() = KokTheme(KokMode.ComputerControl) {
     AirMouseContent(
-        HidLabState(connection = LinkState.CONNECTED, connectedName = "Laptop"),
+        RemoteControlState(connection = LinkState.CONNECTED, name = "Laptop"),
         connected = true, inputEnabled = true, supported = true, trackingState = AirMouseTrackingState.Paused,
         illustration = remember { mutableStateOf(Offset.Zero) }, sensitivity = 1f,
     )

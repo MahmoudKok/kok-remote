@@ -36,14 +36,17 @@ import androidx.compose.ui.unit.sp
 import com.mahmoudkokeh.kokremote.R
 import com.mahmoudkokeh.kokremote.hid.*
 import com.mahmoudkokeh.kokremote.ui.theme.*
+import com.mahmoudkokeh.kokremote.lan.supportsLanText
+import com.mahmoudkokeh.kokremote.input.RemoteControlState
+import com.mahmoudkokeh.kokremote.input.RemoteInput
 import kotlinx.coroutines.flow.collect
 
 private const val MaxLocalDraft = 8192
 
 @Composable
 internal fun KeyboardScreen(
-    state: HidLabState,
-    controller: HidLabController,
+    state: RemoteControlState,
+    controller: RemoteInput,
     inputAllowed: Boolean,
     interruption: Int,
     selectedMode: TypingMode,
@@ -54,8 +57,8 @@ internal fun KeyboardScreen(
     onSettings: () -> Unit,
     onBack: () -> Unit,
 ) {
-    val owner = remember(controller, state.mouseSession, inputAllowed, interruption) {
-        if (inputAllowed) controller.openKeyboardInput(state.mouseSession) else null
+    val owner = remember(controller, state.session, state.keyboard, inputAllowed, interruption) {
+        if (inputAllowed && state.keyboard) controller.openKeyboardInput(state.session) else null
     }
     var draft by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
     val mode = if (draft.text.length > MaxLocalDraft) TypingMode.Manual else selectedMode
@@ -68,7 +71,7 @@ internal fun KeyboardScreen(
     var message by rememberSaveable { mutableStateOf<Int?>(null) }
     var clipboardToSend by remember(owner) { mutableStateOf<String?>(null) }
     val context = LocalContext.current
-    val connected = state.inputReady && state.mouseSession != 0L
+    val connected = state.keyboard
     val busy = status == KeyboardSubmission.Sending
 
     DisposableEffect(owner) {
@@ -101,13 +104,15 @@ internal fun KeyboardScreen(
             message = R.string.keyboard_send_limit
             return
         }
-        val strokes = layout.encode(text)
-        if (strokes == null) {
+        val strokes = if (controller.unicodeText) emptyList() else layout.encode(text)
+        if (strokes == null || controller.unicodeText && !supportsLanText(text)) {
             if (manual) message = R.string.keyboard_unsupported
             else useManual(text, R.string.keyboard_unsupported)
             return
         }
-        if (!controller.submitKeyboard(owner, strokes, bulk = true)) {
+        val sent = if (controller.unicodeText) controller.submitText(owner, text, bulk = true)
+        else controller.submitKeyboard(owner, strokes, bulk = true)
+        if (!sent) {
             message = R.string.keyboard_queue_busy
             return
         }
@@ -126,6 +131,7 @@ internal fun KeyboardScreen(
 
     KeyboardContent(
         state = state, connected = connected, previousHost = previousHost, mode = mode, layout = layout,
+        unicodeText = controller.unicodeText,
         value = if (mode == TypingMode.Live) live else draft,
         remoteEnabled = owner != null, busy = busy, status = status, notice = message,
         modifiers = armed, clipboardToSend = clipboardToSend,
@@ -165,13 +171,16 @@ internal fun KeyboardScreen(
                 message = R.string.keyboard_live_limit
                 return@edit
             }
-            val edit = liveKeyboardEdit(committed, live, next, layout)
+            val edit = liveKeyboardEdit(committed, live, next, layout, controller.unicodeText)
             if (next.text != live.text || edit is LiveKeyboardEdit.Send) status = KeyboardSubmission.Idle
             live = next
             when (edit) {
                 LiveKeyboardEdit.Local -> Unit
                 is LiveKeyboardEdit.Send -> {
-                    if (controller.submitKeyboard(owner, edit.strokes)) {
+                    val text = edit.unicode
+                    val sent = if (text != null) controller.submitText(owner, text, bulk = false)
+                    else controller.submitKeyboard(owner, edit.strokes)
+                    if (sent) {
                         committed = edit.committed
                         message = null
                     } else {
@@ -251,13 +260,14 @@ internal fun KeyboardScreen(
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun KeyboardContent(
-    state: HidLabState,
+    state: RemoteControlState,
     connected: Boolean,
     previousHost: Boolean,
     mode: TypingMode,
     layout: HostKeyboardLayout,
     value: TextFieldValue,
     remoteEnabled: Boolean,
+    unicodeText: Boolean = false,
     busy: Boolean = false,
     status: KeyboardSubmission = KeyboardSubmission.Idle,
     notice: Int? = null,
@@ -304,7 +314,9 @@ private fun KeyboardContent(
                 .padding(bottom = KokSpacing.large),
             verticalArrangement = Arrangement.spacedBy(KokSpacing.large),
         ) {
-            if (!imeVisible || !connected) ComputerDeviceSummary(state, connected)
+            if (!imeVisible || !connected) ComputerDeviceSummary(state, connected,
+                if (state.wifi && state.connection == LinkState.CONNECTED && !connected) R.string.lan_input_denied
+                else if (connected) R.string.connected else R.string.disconnected)
             if (!connected) {
                 KokButton(stringResource(if (previousHost) R.string.mouse_reconnect else R.string.connect_device), {
                     onConnect()
@@ -314,7 +326,7 @@ private fun KeyboardContent(
             }
             if (!busy) KeyboardModeSelector(mode, onMode)
             KeyboardTextCard(
-                mode, layout, value, editable, remoteEnabled, busy, status, notice,
+                mode, layout, value, editable, remoteEnabled, busy, status, notice, unicodeText,
                 modifier = Modifier.focusRequester(field).onPreviewKeyEvent { event ->
                     val key = when (event.key) {
                         Key.Delete -> HidKeyCode.DELETE
@@ -354,7 +366,7 @@ private fun KeyboardContent(
 @Composable
 private fun KeyboardTextCard(
     mode: TypingMode, layout: HostKeyboardLayout, value: TextFieldValue, editable: Boolean,
-    remoteEnabled: Boolean, busy: Boolean, status: KeyboardSubmission, notice: Int?, modifier: Modifier,
+    remoteEnabled: Boolean, busy: Boolean, status: KeyboardSubmission, notice: Int?, unicodeText: Boolean, modifier: Modifier,
     onEdit: (TextFieldValue) -> Unit, onClear: () -> Unit, onPaste: () -> Unit, onSend: () -> Unit, onCancel: () -> Unit,
 ) {
     val manual = mode == TypingMode.Manual
@@ -367,7 +379,8 @@ private fun KeyboardTextCard(
         }
     }
     KokCard(Modifier.fillMaxWidth()) {
-        Text(kokText(stringResource(R.string.keyboard_active_layout, hostLayoutLabel(layout))),
+        Text(kokText(if (unicodeText) stringResource(R.string.lan_unicode_text)
+            else stringResource(R.string.keyboard_active_layout, hostLayoutLabel(layout))),
             style = KokTypography.secondaryBody, color = colors.secondaryText)
         CompositionLocalProvider(LocalClipboard provides writeOnlyClipboard) {
             OutlinedTextField(
@@ -433,7 +446,7 @@ internal fun KeyboardLabel(id: Int) {
 @Composable
 private fun KeyboardPreview() = KokTheme(KokMode.ComputerControl) {
     KeyboardContent(
-        HidLabState(connection = LinkState.CONNECTED, connectedName = "Laptop"),
+        RemoteControlState(connection = LinkState.CONNECTED, name = "Laptop"),
         connected = true, previousHost = true, mode = TypingMode.Live, layout = HostKeyboardLayout.Us,
         value = TextFieldValue(), remoteEnabled = true,
     )

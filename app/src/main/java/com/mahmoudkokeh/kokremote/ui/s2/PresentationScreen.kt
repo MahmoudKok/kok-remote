@@ -37,11 +37,11 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mahmoudkokeh.kokremote.R
-import com.mahmoudkokeh.kokremote.hid.HidLabController
-import com.mahmoudkokeh.kokremote.hid.HidLabState
 import com.mahmoudkokeh.kokremote.hid.KeyboardInput
 import com.mahmoudkokeh.kokremote.hid.LinkState
 import com.mahmoudkokeh.kokremote.ui.theme.*
+import com.mahmoudkokeh.kokremote.input.RemoteControlState
+import com.mahmoudkokeh.kokremote.input.RemoteInput
 import kotlinx.coroutines.delay
 import java.util.Locale
 
@@ -49,8 +49,8 @@ private const val PendingPresentationStrokes = 3
 
 @Composable
 internal fun PresentationScreen(
-    state: HidLabState,
-    controller: HidLabController,
+    state: RemoteControlState,
+    controller: RemoteInput,
     inputAllowed: Boolean,
     interruption: Int,
     preferences: PresentationPreferences,
@@ -63,12 +63,12 @@ internal fun PresentationScreen(
     onAirMouse: () -> Unit,
     onBack: () -> Unit,
 ) {
-    val connected = state.inputReady && state.mouseSession != 0L
-    var owner by remember(controller, state.mouseSession, connected, inputAllowed, interruption) {
+    val connected = state.keyboard
+    var owner by remember(controller, state.session, connected, inputAllowed, interruption) {
         mutableStateOf<KeyboardInput?>(null)
     }
-    DisposableEffect(controller, state.mouseSession, connected, inputAllowed, interruption) {
-        val input = if (connected && inputAllowed) controller.openKeyboardInput(state.mouseSession) else null
+    DisposableEffect(controller, state.session, connected, inputAllowed, interruption) {
+        val input = if (connected && inputAllowed) controller.openKeyboardInput(state.session) else null
         owner = input
         onDispose { input?.let { controller.cancelKeyboard(it, leaving = true) } }
     }
@@ -78,7 +78,7 @@ internal fun PresentationScreen(
         context.getSystemService(SensorManager::class.java)?.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null
     }
     var leavePrompt by rememberSaveable { mutableStateOf(false) }
-    var failedAttempts by remember(state.mouseSession) { mutableIntStateOf(0) }
+    var failedAttempts by remember(state.session) { mutableIntStateOf(0) }
     LaunchedEffect(failedAttempts) {
         if (failedAttempts > 0) {
             delay(2_000L)
@@ -87,15 +87,17 @@ internal fun PresentationScreen(
     }
     val keyboard = owner
     val inputReady = connected && inputAllowed && keyboard != null && !keyboard.closed
-    val mapped = remember(preferences) {
-        PresentationAction.entries.filter { preferences.stroke(it) != null }.toSet()
+    val mapped = remember(preferences, controller) {
+        PresentationAction.entries.filter { action ->
+            preferences.stroke(action)?.let { controller.supportsKey(it.key) } == true
+        }.toSet()
     }
     fun send(action: PresentationAction): Boolean {
         val input = keyboard ?: return false
         val stroke = preferences.stroke(action) ?: return false
         val accepted = controller.submitKeyboard(input, listOf(stroke), pendingLimit = PendingPresentationStrokes)
         if (!accepted) {
-            if (controller.state.value.inputReady && controller.state.value.mouseSession == input.connection) {
+            if (controller.isReady(input.connection)) {
                 failedAttempts++
             }
         } else if (preferences.startTimerWithShow &&
@@ -121,8 +123,7 @@ internal fun PresentationScreen(
     SideEffect {
         setVolumeKey(if (volumeEnabled && keyboard != null && !leavePrompt) {
             { up ->
-                val live = controller.state.value
-                if (!live.inputReady || live.mouseSession != keyboard.connection || keyboard.closed) {
+                if (!controller.isReady(keyboard.connection) || keyboard.closed) {
                     false
                 } else {
                     val action = if (up != preferences.reverseVolume) PresentationAction.Next else PresentationAction.Previous
@@ -148,6 +149,7 @@ internal fun PresentationScreen(
         previousHost = previousHost,
         airMouseSupported = airMouseSupported,
         inputReady = inputReady,
+        pointerReady = state.mouse && inputAllowed,
         mapped = mapped,
         volumeStatus = volumeStatus,
         inputBusy = failedAttempts > 0,
@@ -180,11 +182,12 @@ internal fun PresentationScreen(
 
 @Composable
 private fun PresentationContent(
-    state: HidLabState,
+    state: RemoteControlState,
     connected: Boolean,
     previousHost: Boolean,
     airMouseSupported: Boolean,
     inputReady: Boolean,
+    pointerReady: Boolean = inputReady,
     mapped: Set<PresentationAction>,
     volumeStatus: Int,
     inputBusy: Boolean,
@@ -221,8 +224,9 @@ private fun PresentationContent(
             val device: @Composable () -> Unit = {
                 val status = when {
                     connected -> R.string.connected
+                    state.wifi && state.connection == LinkState.CONNECTED -> R.string.lan_input_denied
                     state.connection == LinkState.DISCONNECTING -> R.string.pres_disconnecting
-                    state.pairingAddress != null -> R.string.pres_pairing
+                    state.pairing -> R.string.pres_pairing
                     state.connection == LinkState.CONNECTING -> R.string.s3_connecting
                     previousHost -> R.string.pres_connection_lost
                     else -> R.string.disconnected
@@ -234,7 +238,7 @@ private fun PresentationContent(
                     if (!connected && state.connection != LinkState.DISCONNECTING) {
                         KokButton(
                             stringResource(when {
-                                state.pairingAddress != null || state.connection == LinkState.CONNECTING -> R.string.s3_connection
+                                state.connection == LinkState.CONNECTING -> R.string.s3_connection
                                 previousHost -> R.string.mouse_reconnect
                                 else -> R.string.connect_device
                             }), onConnect, Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -245,7 +249,7 @@ private fun PresentationContent(
             }
             val otherControls: @Composable () -> Unit = {
                 PresentationSecondaryControls(
-                    connected, inputReady, state.mouseSession, mapped, airMouseSupported, onAction, onTouchpad, onAirMouse,
+                    connected, inputReady, pointerReady, state.session, mapped, airMouseSupported, onAction, onTouchpad, onAirMouse,
                 )
                 PresentationHardwareStatus(volumeStatus, inputBusy)
             }
@@ -348,6 +352,7 @@ private fun SlideButton(
 private fun PresentationSecondaryControls(
     connected: Boolean,
     inputReady: Boolean,
+    pointerReady: Boolean,
     connection: Long,
     mapped: Set<PresentationAction>,
     airMouseSupported: Boolean,
@@ -371,12 +376,12 @@ private fun PresentationSecondaryControls(
                 onAction(PresentationAction.BlackScreen)
             }
             PointerTile(
-                R.string.mouse_air, R.drawable.ic_huge_cursor_move01, inputReady && airMouseSupported,
+                R.string.mouse_air, R.drawable.ic_huge_cursor_move01, pointerReady && airMouseSupported,
                 Modifier.weight(1f),
                 subtitle = if (airMouseSupported) null else R.string.pres_unavailable,
                 onClick = onAirMouse,
             )
-            PointerTile(R.string.mouse_touchpad, R.drawable.ic_huge_touch01, inputReady, Modifier.weight(1f), onClick = onTouchpad)
+            PointerTile(R.string.mouse_touchpad, R.drawable.ic_huge_touch01, pointerReady, Modifier.weight(1f), onClick = onTouchpad)
         }
         if (showStartOptions || confirmEnd) {
             // Keep confirmation in the activity window so its action retains the HID input owner.
@@ -628,7 +633,7 @@ internal fun PresentationConfirm(
 private fun PresentationPreview() {
     KokTheme(KokMode.Presentation) {
         PresentationContent(
-            HidLabState(connection = LinkState.CONNECTED, connectedName = "Laptop"),
+            RemoteControlState(connection = LinkState.CONNECTED, name = "Laptop"),
             connected = true, previousHost = true, airMouseSupported = true, inputReady = true,
             mapped = PresentationAction.entries.toSet(), volumeStatus = R.string.pres_volume_active, inputBusy = false,
             onAction = {}, onSettings = {}, onConnect = {}, onTouchpad = {}, onAirMouse = {}, onBack = {},

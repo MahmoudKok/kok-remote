@@ -16,7 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
-import com.mahmoudkokeh.kokremote.hid.HidLabController
+import com.mahmoudkokeh.kokremote.input.RemoteInput
 import kotlin.math.sqrt
 
 internal enum class AirMouseSmoothing(val slowHz: Float, val fastHz: Float) {
@@ -76,7 +76,7 @@ private const val TwoPi = 6.2831855f
 /** Sensor callbacks, configuration changes and disposal are confined to the main looper. */
 internal class AirMouseMotion(
     private val view: View,
-    private val controller: HidLabController,
+    private val controller: RemoteInput,
     private val connection: Long,
     private val onSensorFailure: () -> Unit,
 ) : SensorEventListener, DisplayManager.DisplayListener {
@@ -90,7 +90,7 @@ internal class AirMouseMotion(
         private set
     private val visualOffset = mutableStateOf(Offset.Zero)
     val illustration: State<Offset> get() = visualOffset
-    private var stream: HidLabController.AirMouseStream? = null
+    private var stream: Any? = null
     private var rotation = Surface.ROTATION_0
     private var minTimestamp = 0L
     private var timestamp = 0L

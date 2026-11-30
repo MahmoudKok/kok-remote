@@ -40,49 +40,90 @@ data class DeviceActions(val permissions: () -> Unit, val enable: () -> Unit, va
 @Composable private fun RowCard(icon: Int, name: String, subtitle: String, onClick: () -> Unit) {
     Surface(onClick = onClick, modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp), shape = RoundedCornerShape(20.dp), color = KokTheme.colors.card) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            KokIcon(icon, null, tint = KokTheme.colors.brand); Spacer(Modifier.width(12.dp))
+            Tile(icon, size = 44.dp); Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) { Txt(name, weight = FontWeight.SemiBold); Txt(subtitle, 13, KokTheme.colors.secondaryText) }
             KokIcon(R.drawable.ic_huge_arrow_right01, null, Modifier.rotate(if (LocalLayoutDirection.current == LayoutDirection.Rtl) 180f else 0f), tint = KokTheme.colors.secondaryText)
         }
     }
 }
 
-@Composable fun DeviceList(state: HidLabState, add: () -> Unit, details: (String) -> Unit, disconnect: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 16.dp)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-            Txt(T(R.string.devices), 26, weight = FontWeight.SemiBold); Spacer(Modifier.weight(1f)); KokIconButton(R.drawable.ic_huge_add01, T(R.string.s3_add), add)
+@Composable
+internal fun DeviceActionsMenu(details: (() -> Unit)?, disconnect: (() -> Unit)? = null) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        KokIconButton(R.drawable.ic_huge_menu01, T(R.string.lan_device_actions), { expanded = true })
+        DropdownMenu(expanded, { expanded = false }) {
+            if (details != null) DropdownMenuItem({ Txt(T(R.string.s3_details)) }, { expanded = false; details() })
+            if (disconnect != null) DropdownMenuItem({ Txt(T(R.string.s3_disconnect)) }, { expanded = false; disconnect() })
         }
-        Section(T(R.string.s3_active))
-        CardBox {
-            val connected = state.connection == LinkState.CONNECTED
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Tile(R.drawable.ic_huge_laptop); Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    val host = state.savedHosts.firstOrNull { it.address == state.connectedAddress }
-                    Txt(if (connected) host?.alias?.takeIf { it.isNotBlank() } ?: state.connectedName ?: T(R.string.connected_device) else if (state.connection == LinkState.CONNECTING || state.pairingAddress != null) state.targetName ?: T(R.string.s3_connecting) else T(R.string.s3_no_active), weight = FontWeight.SemiBold)
-                    Txt(if (connected) T(R.string.s3_connected) else if (state.connection == LinkState.CONNECTING || state.pairingAddress != null) T(R.string.s3_connecting) else T(R.string.connect_to_computer), 13, if (connected) KokTheme.colors.success.foreground else KokTheme.colors.secondaryText)
-                }
-            }
-            Spacer(Modifier.height(16.dp))
-            if (connected) {
-                Btn(T(R.string.s3_disconnect), disconnect, outlined = true)
-                state.connectedAddress?.let { address -> Spacer(Modifier.height(8.dp)); Btn(T(R.string.s3_details), { details(address) }, outlined = true) }
-            } else Btn(T(R.string.connect_device), add)
-        }
-        Section(T(R.string.s3_saved))
-        if (state.savedHosts.isEmpty()) Txt(T(R.string.s3_empty), 13, KokTheme.colors.secondaryText)
-        state.savedHosts.forEach { host ->
-            val paired = state.devices.firstOrNull { it.address == host.address }?.bonded == true
-            RowCard(deviceIcon(host.category), host.alias.ifBlank { host.name }, T(R.string.bluetooth) + " Ãƒâ€šÃ‚Â· " + T(if (paired) R.string.s3_pair_status else R.string.s3_unpaired)) { details(host.address) }
-            Spacer(Modifier.height(12.dp))
-        }
-        Section(T(R.string.s3_methods))
-        RowCard(R.drawable.ic_huge_bluetooth, T(R.string.bluetooth), T(R.string.s3_bt_action), add)
-        Spacer(Modifier.height(12.dp)); CardBox { Row(verticalAlignment = Alignment.CenterVertically) { Tile(KokIcons.wifi, 44.dp); Spacer(Modifier.width(12.dp)); Column { Txt(T(R.string.s3_wifi), weight = FontWeight.SemiBold); Txt(T(R.string.s3_later), 13, KokTheme.colors.secondaryText) } } }
     }
 }
 
-@Composable fun DeviceDestination(page: String, state: HidLabState, selected: String?, actions: DeviceActions, back: () -> Unit, openDiscovery: () -> Unit, select: (String) -> Unit, done: () -> Unit) {
+@Composable
+internal fun DeviceList(
+    state: HidLabState, methods: () -> Unit, scanQr: (() -> Unit)?, details: (String) -> Unit,
+    disconnect: () -> Unit, activeLan: (@Composable () -> Unit)?, associatedBluetooth: String?,
+    nearby: @Composable () -> Unit, trusted: @Composable () -> Unit, hasTrusted: Boolean,
+) {
+    val connected = state.connection == LinkState.CONNECTED
+    val connecting = state.connection == LinkState.CONNECTING || state.pairingAddress != null
+    val savedBluetooth = state.savedHosts.filter { host ->
+        host.address != state.connectedAddress && host.address != associatedBluetooth &&
+            !(connecting && host.address == state.targetAddress)
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(24.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Txt(T(R.string.devices), 26, weight = FontWeight.SemiBold)
+                Spacer(Modifier.weight(1f))
+                KokIconButton(R.drawable.ic_huge_add01, T(R.string.s3_methods), methods)
+            }
+            if (scanQr != null) LanButton(R.string.lan_qr, scanQr, icon = R.drawable.ic_huge_scan_image)
+        }
+        if (activeLan != null || connected || connecting) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(kokText(T(R.string.s3_active)), style = KokTypography.sectionTitle)
+                activeLan?.invoke()
+                if (connecting || (connected && (associatedBluetooth == null || associatedBluetooth != state.connectedAddress))) {
+                    Surface(Modifier.fillMaxWidth().heightIn(min = 100.dp), shape = RoundedCornerShape(20.dp), color = KokTheme.colors.card) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Tile(R.drawable.ic_huge_bluetooth, size = 44.dp)
+                            Column(Modifier.weight(1f)) {
+                                val host = state.savedHosts.firstOrNull { it.address == state.connectedAddress }
+                                Txt(if (connected) host?.alias?.ifBlank { host.name } ?: state.connectedName ?: T(R.string.connected_device)
+                                    else state.targetName ?: T(R.string.s3_connecting), weight = FontWeight.SemiBold)
+                                Txt(T(if (connected) R.string.s3_connected else R.string.s3_connecting), 13,
+                                    if (connected) KokTheme.colors.success.foreground else KokTheme.colors.secondaryText)
+                            }
+                            DeviceActionsMenu(state.connectedAddress?.let { { details(it) } }, disconnect)
+                        }
+                    }
+                }
+            }
+        }
+        nearby()
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(kokText(T(R.string.s3_saved)), style = KokTypography.sectionTitle)
+            trusted()
+            if (savedBluetooth.isEmpty() && !hasTrusted) Txt(T(R.string.s3_empty), 13, KokTheme.colors.secondaryText)
+            savedBluetooth.forEach { host ->
+                val paired = state.devices.any { it.address == host.address && it.bonded }
+                RowCard(deviceIcon(host.category), host.alias.ifBlank { host.name },
+                    T(R.string.bluetooth) + " · " + T(if (paired) R.string.s3_pair_status else R.string.s3_unpaired)) {
+                    details(host.address)
+                }
+            }
+        }
+    }
+}
+
+@Composable fun DeviceDestination(
+    page: String, state: HidLabState, selected: String?, actions: DeviceActions, back: () -> Unit,
+    openDiscovery: () -> Unit, select: (String) -> Unit, done: () -> Unit,
+    useConnectedBluetooth: ((String) -> Unit)? = null,
+) {
     val title = when (page) { "AddDevice" -> R.string.s3_add; "Discovery" -> R.string.bluetooth; "Details" -> R.string.s3_details; else -> R.string.s3_connection }
     val discovery = page == "Discovery"
     val canSearch = state.foreground && state.enabled == true && state.connectPermission &&
@@ -117,7 +158,7 @@ data class DeviceActions(val permissions: () -> Unit, val enable: () -> Unit, va
             "AddDevice" -> AddContent(openDiscovery)
             "Discovery" -> DiscoveryContent(state, actions, select, done, canSearch, search, stopSearch)
             "Connection" -> ConnectionContent(state, selected, actions, select, done)
-            "Details" -> DetailsContent(state, selected, actions, select, done)
+            "Details" -> DetailsContent(state, selected, actions, select, done, useConnectedBluetooth)
         }
         Spacer(Modifier.height(32.dp))
     }
@@ -130,7 +171,6 @@ data class DeviceActions(val permissions: () -> Unit, val enable: () -> Unit, va
         Spacer(Modifier.height(8.dp)); Txt(T(R.string.s3_bt_desc), color = KokTheme.colors.secondaryText); Spacer(Modifier.height(8.dp)); Txt(T(R.string.s3_no_software), 13)
         Spacer(Modifier.height(16.dp)); Btn(T(R.string.s3_bt_action), open)
     }
-    Spacer(Modifier.height(16.dp)); CardBox { Tile(KokIcons.wifi, 56.dp, 32.dp); Spacer(Modifier.height(12.dp)); Txt(T(R.string.s3_wifi), 20, weight = FontWeight.Medium); Spacer(Modifier.height(8.dp)); Txt(T(R.string.s3_wifi_desc), color = KokTheme.colors.secondaryText); Spacer(Modifier.height(12.dp)); Txt(T(R.string.s3_later), 13, KokTheme.colors.secondaryText) }
 }
 
 @Composable
@@ -310,7 +350,10 @@ private fun PairingContent(state: HidLabState, address: String, cancel: () -> Un
     Btn(T(R.string.s31_cancel_pairing), cancel, outlined = true)
 }
 
-@Composable private fun DetailsContent(state: HidLabState, address: String?, actions: DeviceActions, select: (String) -> Unit, done: () -> Unit) {
+@Composable private fun DetailsContent(
+    state: HidLabState, address: String?, actions: DeviceActions, select: (String) -> Unit, done: () -> Unit,
+    useConnectedBluetooth: ((String) -> Unit)?,
+) {
     val host = state.savedHosts.firstOrNull { it.address == address }
     if (host == null) { Spacer(Modifier.height(24.dp)); Txt(T(R.string.s3_unknown)); return }
     val current = state.devices.firstOrNull { it.address == address }
@@ -324,7 +367,12 @@ private fun PairingContent(state: HidLabState, address: String, cancel: () -> Un
         val type = when (host.category) { HostCategory.Desktop -> R.string.s3_desktop; HostCategory.Laptop -> R.string.s3_laptop; HostCategory.Phone -> R.string.s3_phone; HostCategory.Tablet -> R.string.s3_tablet; HostCategory.Headphones, HostCategory.Speaker -> R.string.s3_audio; else -> R.string.s3_unknown }
         Info(T(R.string.s3_type), T(type)); Info(T(R.string.s3_status), T(if (connected) R.string.s3_connected else R.string.s3_disconnected)); Info(T(R.string.s3_method), T(R.string.bluetooth)); Info(T(R.string.s3_pairing), T(if (!state.connectPermission || state.enabled != true) R.string.s3_unknown else if (current?.bonded == true) R.string.s3_pair_status else R.string.s3_unpaired)); Info(T(R.string.s3_address), host.address)
     }
-    Spacer(Modifier.height(24.dp)); Btn(T(if (connected) R.string.s3_disconnect else R.string.s3_connect), { if (connected) actions.disconnect() else select(host.address) })
+    Spacer(Modifier.height(24.dp))
+    if (connected && useConnectedBluetooth != null) {
+        Btn(T(R.string.lan_use_bluetooth_input), { useConnectedBluetooth(host.address); done() })
+        Spacer(Modifier.height(12.dp))
+    }
+    Btn(T(if (connected) R.string.s3_disconnect else R.string.s3_connect), { if (connected) actions.disconnect() else select(host.address) })
     Spacer(Modifier.height(12.dp)); Btn(T(R.string.s3_rename), { rename = true }, outlined = true)
     Spacer(Modifier.height(12.dp)); Btn(T(R.string.s3_remove), { remove = true }, outlined = true)
     Spacer(Modifier.height(12.dp)); Btn(T(R.string.s3_system_settings), actions.settings, outlined = true)

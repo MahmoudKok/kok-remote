@@ -41,12 +41,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.*
 import com.mahmoudkokeh.kokremote.R
-import com.mahmoudkokeh.kokremote.hid.HidLabController
-import com.mahmoudkokeh.kokremote.hid.HidLabState
-import com.mahmoudkokeh.kokremote.hid.HostCategory
 import com.mahmoudkokeh.kokremote.hid.LinkState
 import com.mahmoudkokeh.kokremote.hid.MouseButtonMask
 import com.mahmoudkokeh.kokremote.ui.theme.*
+import com.mahmoudkokeh.kokremote.input.RemoteControlState
+import com.mahmoudkokeh.kokremote.input.RemoteInput
+import com.mahmoudkokeh.kokremote.lan.LanConnection
+import com.mahmoudkokeh.kokremote.lan.LanController
 import kotlinx.coroutines.delay
 
 private val MinimumPadHeight = 220.dp
@@ -56,8 +57,8 @@ private val SmallLabel = KokTypography.secondaryBody.copy(fontSize = 12.sp, line
 
 @Composable
 internal fun PresentationTouchpadScreen(
-    state: HidLabState,
-    controller: HidLabController,
+    state: RemoteControlState,
+    controller: RemoteInput,
     inputAllowed: Boolean,
     interruption: Int,
     preferences: MousePreferences,
@@ -66,10 +67,10 @@ internal fun PresentationTouchpadScreen(
     onSettings: () -> Unit,
     onBack: () -> Unit,
 ) {
-    val connected = state.inputReady && state.mouseSession != 0L
+    val connected = state.mouse
     val enabled = connected && inputAllowed
-    val mouse = remember(controller, state.mouseSession, interruption, enabled) {
-        if (enabled) ComputerMouseInput(controller, state.mouseSession) else null
+    val mouse = remember(controller, state.session, interruption, enabled) {
+        if (enabled) ComputerMouseInput(controller, state.session) else null
     }
     DisposableEffect(mouse) {
         onDispose { mouse?.dispose() }
@@ -79,7 +80,7 @@ internal fun PresentationTouchpadScreen(
         action()
     }
     BackHandler { leave(onBack) }
-    val connecting = state.connection == LinkState.CONNECTING || state.pairingAddress != null
+    val connecting = state.connection == LinkState.CONNECTING
     Column(
         Modifier.fillMaxSize().background(KokTheme.colors.background).safeDrawingPadding()
             .padding(horizontal = KokSpacing.large),
@@ -93,7 +94,7 @@ internal fun PresentationTouchpadScreen(
                 verticalArrangement = Arrangement.spacedBy(KokSpacing.medium),
             ) {
                 TouchSurface(mouse, connected, preferences, Modifier.fillMaxWidth().height(padHeight)) {
-                    DisconnectedPad(connecting, previousHost) { leave(onConnect) }
+                    DisconnectedPad(connecting, previousHost, { leave(onConnect) }, state.wifi)
                 }
                 MouseButtons(mouse)
             }
@@ -103,8 +104,8 @@ internal fun PresentationTouchpadScreen(
 
 @Composable
 internal fun ComputerControlScreen(
-    state: HidLabState,
-    controller: HidLabController,
+    state: RemoteControlState,
+    controller: RemoteInput,
     inputAllowed: Boolean,
     interruption: Int,
     preferences: MousePreferences,
@@ -114,24 +115,39 @@ internal fun ComputerControlScreen(
     onKeyboard: () -> Unit,
     onAirMouse: () -> Unit,
     onBack: () -> Unit,
+    lan: LanController? = null,
+    viewingConnection: LanConnection? = null,
+    viewingForeground: Boolean = false,
 ) {
-    val connected = state.connection == LinkState.CONNECTED && state.registered &&
-        (!state.foreground || state.mouseSession != 0L)
-    val enabled = state.inputReady && state.mouseSession != 0L && inputAllowed
-    val mouse = remember(controller, state.mouseSession, interruption) {
-        ComputerMouseInput(controller, state.mouseSession)
+    val connected = state.connection == LinkState.CONNECTED && (!state.wifi || state.mouse)
+    val enabled = state.mouse && inputAllowed
+    val mouse = remember(controller, state.session, interruption, enabled) {
+        ComputerMouseInput(controller, state.session)
     }
     DisposableEffect(mouse, enabled) {
         onDispose { if (enabled) mouse.dispose() }
     }
+    val viewer = viewingConnection
+    val viewerPin = viewer?.device?.peer?.pin
+    var previewPin by rememberSaveable { mutableStateOf<String?>(null) }
+    val preview = previewPin != null && (viewerPin == null || previewPin == viewerPin)
+    LaunchedEffect(viewerPin) {
+        if (viewerPin != null && previewPin != viewerPin) previewPin = null
+    }
+    val canView = viewer != null && viewer.grants.view && "cursor-preview" in viewer.device.peer.capabilities
+    val togglePreview: (() -> Unit)? = if (viewer != null || preview) ({ previewPin = if (preview) null else viewerPin }) else null
     ComputerControlContent(state, connected, mouse.takeIf { enabled }, preferences, previousHost != null,
         onConnect, { mouse.dispose(); onSettings() }, { mouse.dispose(); onKeyboard() },
-        { mouse.dispose(); onAirMouse() }, { mouse.dispose(); onBack() })
+        { mouse.dispose(); onAirMouse() }, { mouse.dispose(); onBack() },
+        togglePreview = togglePreview,
+        preview = if (preview && lan != null) { maximum ->
+            CursorPreviewPanel(lan, viewer, canView, viewingForeground, maximum) { previewPin = null }
+        } else null)
 }
 
 @Composable
 private fun ComputerControlContent(
-    state: HidLabState,
+    state: RemoteControlState,
     connected: Boolean,
     mouse: ComputerMouseInput?,
     preferences: MousePreferences,
@@ -141,39 +157,53 @@ private fun ComputerControlContent(
     onKeyboard: () -> Unit,
     onAirMouse: () -> Unit,
     onBack: () -> Unit,
+    togglePreview: (() -> Unit)? = null,
+    preview: (@Composable (Dp) -> Unit)? = null,
 ) {
     var fullscreen by rememberSaveable { mutableStateOf(false) }
     val close = {
         if (fullscreen) fullscreen = false else onBack()
     }
     BackHandler { close() }
-    val connecting = state.connection == LinkState.CONNECTING || state.pairingAddress != null
+    val connecting = state.connection == LinkState.CONNECTING
+    val restrictShortcuts = state.wifi && state.connection == LinkState.CONNECTED
+    val keyboardAction = onKeyboard.takeIf { !restrictShortcuts || state.keyboard }
+    val airMouseAction = onAirMouse.takeIf { !restrictShortcuts || state.mouse }
 
     Column(
         Modifier.fillMaxSize().background(KokTheme.colors.background).safeDrawingPadding()
             .padding(start = KokSpacing.large, end = KokSpacing.large, bottom = KokSpacing.large),
     ) {
-        ComputerTopBar(R.string.computer_control, close, fullscreen, settings = onSettings.takeUnless { fullscreen })
+        ComputerTopBar(R.string.computer_control, close, fullscreen, settings = onSettings.takeUnless { fullscreen },
+            preview = togglePreview.takeUnless { fullscreen })
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val fontScale = LocalDensity.current.fontScale
             val availableHeight = maxHeight
             val sidePane = maxWidth >= 560.dp && availableHeight < 610.dp
             val extraFontScale = (fontScale - 1f).coerceAtLeast(0f)
             val compact = !sidePane && availableHeight < (524 + extraFontScale * 128).dp
-            val overlayFullscreen = compact || sidePane && availableHeight < (280 + extraFontScale * 32).dp
+            val previewOpen = !fullscreen && preview != null
+            val overlayFullscreen = previewOpen || compact || sidePane && availableHeight < (280 + extraFontScale * 32).dp
             val extraControlsHeight = (availableHeight - MinimumPadHeight - ButtonHeight -
                 KokSpacing.medium * 2 - (extraFontScale * 32).dp)
                 .coerceIn(0.dp, 112.dp)
+            val showCompactShortcuts = !sidePane && (previewOpen || compact && extraControlsHeight < 48.dp)
             Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(KokSpacing.large)) {
                 Column(
                     Modifier.weight(1f).fillMaxHeight(),
                     verticalArrangement = Arrangement.spacedBy(KokSpacing.medium),
                 ) {
-                    if (!fullscreen && !sidePane && !compact) {
+                    if (!fullscreen && !sidePane && !compact && !previewOpen) {
                         ComputerDeviceSummary(state, connected)
                     }
                     if (!fullscreen && !overlayFullscreen) {
                         TouchpadHeading(connected) { fullscreen = true }
+                    }
+                    if (previewOpen && preview != null) {
+                        val padHeight = if (sidePane) 144.dp else 160.dp
+                        val reserved = padHeight + (if (sidePane) 0.dp else ButtonHeight) +
+                            KokSpacing.medium * 2 + (extraFontScale * 32).dp
+                        preview((availableHeight - reserved).coerceIn(0.dp, 360.dp))
                     }
                     // This surface and the buttons keep their keys when fullscreen changes.
                     Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -181,9 +211,9 @@ private fun ComputerControlContent(
                             mouse = mouse,
                             connected = connected,
                             preferences = preferences,
-                            modifier = Modifier.fillMaxSize().heightIn(min = MinimumPadHeight),
+                            modifier = Modifier.fillMaxSize().heightIn(min = if (previewOpen) 144.dp else MinimumPadHeight),
                         ) {
-                            DisconnectedPad(connecting, hasPreviousHost, onConnect)
+                            DisconnectedPad(connecting, hasPreviousHost, onConnect, state.wifi, state.connection == LinkState.CONNECTED)
                         }
                         if (!fullscreen && overlayFullscreen && connected) {
                             Box(Modifier.align(Alignment.TopEnd)) {
@@ -193,21 +223,21 @@ private fun ComputerControlContent(
                                 )
                             }
                         }
-                        if (!fullscreen && compact && extraControlsHeight < 48.dp) {
+                        if (!fullscreen && showCompactShortcuts) {
                             Row(Modifier.align(Alignment.TopStart)) {
                                 KokIconButton(R.drawable.ic_huge_keyboard, stringResource(R.string.mouse_keyboard),
-                                    onKeyboard, tint = KokTheme.colors.accent)
+                                    keyboardAction ?: {}, enabled = keyboardAction != null, tint = KokTheme.colors.accent)
                                 KokIconButton(R.drawable.ic_huge_cursor_move01, stringResource(R.string.mouse_air),
-                                    onAirMouse, tint = KokTheme.colors.accent)
+                                    airMouseAction ?: {}, enabled = airMouseAction != null, tint = KokTheme.colors.accent)
                             }
                         }
                     }
                     if (!sidePane) {
                         Column(verticalArrangement = Arrangement.spacedBy(if (compact) KokSpacing.medium else KokSpacing.large)) {
                             MouseButtons(mouse)
-                            if (!fullscreen) {
+                            if (!fullscreen && !previewOpen) {
                                 if (!compact) {
-                                    ShortcutTiles(onKeyboard, onAirMouse)
+                                    ShortcutTiles(keyboardAction, airMouseAction)
                                 } else if (extraControlsHeight >= 48.dp) {
                                     Column(
                                         Modifier.fillMaxWidth().heightIn(max = extraControlsHeight)
@@ -215,7 +245,7 @@ private fun ComputerControlContent(
                                         verticalArrangement = Arrangement.spacedBy(KokSpacing.large),
                                     ) {
                                         ComputerDeviceSummary(state, connected)
-                                        ShortcutTiles(onKeyboard, onAirMouse)
+                                        ShortcutTiles(keyboardAction, airMouseAction)
                                     }
                                 }
                             }
@@ -233,7 +263,7 @@ private fun ComputerControlContent(
                                 verticalArrangement = Arrangement.spacedBy(KokSpacing.large),
                             ) {
                                 ComputerDeviceSummary(state, connected)
-                                ShortcutTiles(onKeyboard, onAirMouse)
+                                ShortcutTiles(keyboardAction, airMouseAction)
                             }
                         } else {
                             Spacer(Modifier.weight(1f))
@@ -250,6 +280,7 @@ private fun ComputerControlContent(
 internal fun ComputerTopBar(
     title: Int, onBack: () -> Unit, fullscreen: Boolean = false, settings: (() -> Unit)? = null,
     settingsLabel: Int = R.string.mouse_settings, titleSize: TextUnit = 24.sp,
+    preview: (() -> Unit)? = null,
 ) {
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val feedback = kokHapticFeedback()
@@ -266,6 +297,10 @@ internal fun ComputerTopBar(
         }
         Text(kokText(stringResource(title)), Modifier.weight(1f).padding(horizontal = KokSpacing.small),
             style = KokTypography.screenTitle.copy(fontSize = titleSize), color = KokTheme.colors.primaryText)
+        if (preview != null) {
+            KokIconButton(KokIcons.screenCapture, stringResource(R.string.lan_cursor_preview), preview,
+                tint = KokTheme.colors.accent)
+        }
         if (settings != null) {
             KokIconButton(KokIcons.settings, stringResource(settingsLabel), settings, tint = KokTheme.colors.accent)
         }
@@ -274,25 +309,23 @@ internal fun ComputerTopBar(
 
 @Composable
 internal fun ComputerDeviceSummary(
-    state: HidLabState,
+    state: RemoteControlState,
     connected: Boolean,
     status: Int = if (connected) R.string.connected else R.string.disconnected,
 ) {
-    val saved = state.savedHosts.firstOrNull { it.address == state.connectedAddress }
-    val name = if (connected) saved?.alias?.ifBlank { saved.name }
-        ?: state.connectedName ?: stringResource(R.string.connected_device) else stringResource(R.string.no_device)
+    val name = state.name ?: stringResource(if (connected) R.string.connected_device else R.string.no_device)
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp).background(KokTheme.colors.card, KokShapes.large)
             .padding(KokSpacing.medium),
         horizontalArrangement = Arrangement.spacedBy(KokSpacing.medium),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        KokIcon(deviceIcon(saved?.category ?: HostCategory.Laptop), null, tint = KokTheme.colors.accent)
+        KokIcon(if (state.wifi) KokIcons.wifi else deviceIcon(state.category), null, tint = KokTheme.colors.accent)
         Column(Modifier.weight(1f)) {
             Text(kokText(name), style = KokTypography.body.copy(fontWeight = FontWeight.SemiBold),
                 color = KokTheme.colors.primaryText)
             Text(
-                kokText(stringResource(status)),
+                kokText(stringResource(if (state.wifi && connected) R.string.lan_wifi_connected else status)),
                 style = SmallLabel, color = if (connected) KokTheme.colors.success.foreground else KokTheme.colors.secondaryText,
             )
         }
@@ -396,16 +429,17 @@ private fun TouchpadHint(tapToClick: Boolean) {
 }
 
 @Composable
-private fun DisconnectedPad(connecting: Boolean, previousHost: Boolean, connect: () -> Unit) {
+private fun DisconnectedPad(connecting: Boolean, previousHost: Boolean, connect: () -> Unit, wifi: Boolean, unavailable: Boolean = false) {
     Column(
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(KokSpacing.large),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(KokSpacing.medium),
     ) {
-        KokIcon(R.drawable.ic_huge_bluetooth, null, tint = KokTheme.colors.accent, size = KokIconSize.large)
+        KokIcon(if (wifi) KokIcons.wifi else R.drawable.ic_huge_bluetooth, null, tint = KokTheme.colors.accent, size = KokIconSize.large)
         CenteredMouseLabel(
             when {
                 connecting -> R.string.s3_connecting
+                unavailable -> R.string.lan_input_denied
                 previousHost -> R.string.mouse_connection_lost
                 else -> R.string.mouse_connect_prompt
             }, KokTypography.body,
@@ -439,6 +473,7 @@ internal fun MouseButtons(mouse: ComputerMouseInput?) {
 private fun MouseButton(button: MouseButtonMask, text: Int, mouse: ComputerMouseInput?, modifier: Modifier) {
     var pressed by remember(mouse) { mutableStateOf(false) }
     val label = stringResource(text)
+    val doubleClickLabel = stringResource(R.string.lan_double_click)
     val feedback by rememberUpdatedState(kokHapticFeedback())
     val click = {
         if (mouse == null) false else {
@@ -475,7 +510,14 @@ private fun MouseButton(button: MouseButtonMask, text: Int, mouse: ComputerMouse
             .clearAndSetSemantics {
                 role = Role.Button
                 contentDescription = label
-                if (mouse == null) disabled() else onClick(action = click)
+                if (mouse == null) disabled() else {
+                    onClick(action = click)
+                    if (mouse.directDoubleClick) customActions = listOf(CustomAccessibilityAction(doubleClickLabel) {
+                        mouse.doubleClick(button)
+                        feedback()
+                        true
+                    })
+                }
             }
             .padding(horizontal = KokSpacing.xs, vertical = KokSpacing.small),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -504,7 +546,7 @@ private fun MouseButtonIllustration(button: MouseButtonMask, outline: Color, hig
 }
 
 @Composable
-private fun ShortcutTiles(onKeyboard: () -> Unit, onAirMouse: () -> Unit) {
+private fun ShortcutTiles(onKeyboard: (() -> Unit)?, onAirMouse: (() -> Unit)?) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(KokSpacing.small)) {
         ShortcutTile(R.drawable.ic_huge_keyboard, R.string.mouse_keyboard, Modifier.weight(1f), onKeyboard)
         ShortcutTile(R.drawable.ic_huge_cursor_move01, R.string.mouse_air, Modifier.weight(1f), onAirMouse)
@@ -547,7 +589,7 @@ private fun CenteredMouseLabel(text: Int, style: TextStyle, color: Color = KokTh
 private fun ComputerControlPreview() {
     KokTheme(KokMode.ComputerControl) {
         ComputerControlContent(
-            HidLabState(connection = LinkState.CONNECTED, connectedName = "Laptop"),
+            RemoteControlState(connection = LinkState.CONNECTED, name = "Laptop"),
             connected = true, mouse = null, preferences = MousePreferences(),
             hasPreviousHost = false, onConnect = {}, onSettings = {}, onKeyboard = {}, onAirMouse = {}, onBack = {},
         )

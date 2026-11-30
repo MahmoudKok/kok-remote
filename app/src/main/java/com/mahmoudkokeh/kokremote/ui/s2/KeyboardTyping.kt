@@ -2,6 +2,7 @@ package com.mahmoudkokeh.kokremote.ui.s2
 
 import android.content.SharedPreferences
 import androidx.compose.ui.text.input.TextFieldValue
+import com.mahmoudkokeh.kokremote.lan.supportsLanText
 import com.mahmoudkokeh.kokremote.hid.HidKeyCode
 import com.mahmoudkokeh.kokremote.hid.HidKeyCode.*
 import com.mahmoudkokeh.kokremote.hid.KeyboardStroke
@@ -76,7 +77,7 @@ internal fun HostKeyboardLayout.encode(text: String): List<KeyboardStroke>? {
 
 internal sealed interface LiveKeyboardEdit {
     data object Local : LiveKeyboardEdit
-    data class Send(val committed: String, val strokes: List<KeyboardStroke>) : LiveKeyboardEdit
+    data class Send(val committed: String, val strokes: List<KeyboardStroke>, val unicode: String? = null) : LiveKeyboardEdit
     data class Manual(val text: String, val reason: Reason) : LiveKeyboardEdit {
         enum class Reason { Edit, Unsupported }
     }
@@ -84,6 +85,7 @@ internal sealed interface LiveKeyboardEdit {
 
 internal fun liveKeyboardEdit(
     committed: String, previous: TextFieldValue, next: TextFieldValue, layout: HostKeyboardLayout,
+    unicode: Boolean = false,
 ): LiveKeyboardEdit {
     val composing = next.composition
     // A composing tail can change repeatedly. Only its preceding committed prefix is eligible.
@@ -102,8 +104,12 @@ internal fun liveKeyboardEdit(
         val completedComposition = oldTailComposition != null &&
             (insertion == oldTailComposition || insertion == "$oldTailComposition " ||
                 insertion == "$oldTailComposition\n")
-        if (insertion.length > 1 && !completedComposition) {
+        if ((if (unicode) insertion.codePointCount(0, insertion.length) else insertion.length) > 1 && !completedComposition) {
             return LiveKeyboardEdit.Manual(insertion, LiveKeyboardEdit.Manual.Reason.Edit)
+        }
+        if (unicode) {
+            return if (supportsLanText(insertion)) LiveKeyboardEdit.Send(confirmed, emptyList(), insertion)
+            else LiveKeyboardEdit.Manual(insertion, LiveKeyboardEdit.Manual.Reason.Unsupported)
         }
         val strokes = layout.encode(insertion)
             ?: return LiveKeyboardEdit.Manual(insertion, LiveKeyboardEdit.Manual.Reason.Unsupported)
@@ -111,8 +117,9 @@ internal fun liveKeyboardEdit(
     }
     if (composing != null) return LiveKeyboardEdit.Local
     if (previous.composition == null && oldCaretAtEnd && newCaretAtEnd &&
-        committed.startsWith(confirmed) && committed.length - confirmed.length == 1 &&
-        committed.last().let { it in ' '..'~' || it in 'ء'..'ي' } &&
+        committed.startsWith(confirmed) && (if (unicode) {
+            committed.codePointCount(confirmed.length, committed.length) == 1
+        } else committed.length - confirmed.length == 1 && committed.last().let { it in ' '..'~' || it in 'ء'..'ي' }) &&
         confirmed.lastOrNull()?.let { Character.isSurrogate(it) } != true
     ) {
         return LiveKeyboardEdit.Send(confirmed, listOf(KeyboardStroke(BACKSPACE)))

@@ -7,18 +7,19 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerInputScope
-import com.mahmoudkokeh.kokremote.hid.HidLabController
+import com.mahmoudkokeh.kokremote.input.RemoteInput
 import com.mahmoudkokeh.kokremote.hid.MouseButtonMask
 import kotlin.math.sqrt
 
 internal class ComputerMouseInput(
-    private val controller: HidLabController,
+    private val controller: RemoteInput,
     private val session: Long,
 ) {
     private var physicalButtons = 0
     private var tapDrag = false
     private var disposed = false
     val physicalLeft get() = physicalButtons and MouseButtonMask.LEFT.mask != 0
+    val directDoubleClick get() = controller.directDoubleClick
 
     fun button(button: MouseButtonMask, down: Boolean, cancelled: Boolean = false) {
         if (disposed) return
@@ -39,6 +40,10 @@ internal class ComputerMouseInput(
 
     fun click(button: MouseButtonMask) {
         if (!disposed) controller.computerClick(session, button)
+    }
+
+    fun doubleClick(button: MouseButtonMask) {
+        if (!disposed) controller.computerDoubleClick(session, button)
     }
 
     fun beginMotion() {

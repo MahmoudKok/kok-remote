@@ -42,6 +42,12 @@ object KokIcons {
     val wifi = R.drawable.ic_huge_wifi01
     val speaker = R.drawable.ic_huge_speaker01
     val clipboardPaste = R.drawable.ic_huge_clipboard_paste
+    val computer = R.drawable.ic_huge_computer
+    val play = R.drawable.ic_huge_play
+    val pause = R.drawable.ic_huge_pause
+    val close = R.drawable.ic_huge_cancel01
+    val expandScreen = R.drawable.ic_huge_maximize_screen
+    val fitScreen = R.drawable.ic_huge_minimize_screen
     val all = listOf(
         "Presentation01" to presentation, "Terminal" to terminal, "ScanImage" to screenCapture,
         "ArrowUpRight01" to arrowUpRight, "Settings01" to settings, "Palette" to palette,
@@ -51,9 +57,9 @@ object KokIcons {
         "Bluetooth" to R.drawable.ic_huge_bluetooth, "Refresh" to refresh,
         "Search" to R.drawable.ic_huge_search01, "Add" to R.drawable.ic_huge_add01,
         "Laptop" to R.drawable.ic_huge_laptop, "Phone" to R.drawable.ic_huge_smart_phone01,
-        "Computer" to R.drawable.ic_huge_computer, "Keyboard" to R.drawable.ic_huge_keyboard,
-        "Cursor" to R.drawable.ic_huge_cursor01, "Play" to R.drawable.ic_huge_play,
-        "Pause" to R.drawable.ic_huge_pause, "Stop" to R.drawable.ic_huge_stop,
+        "Computer" to computer, "Keyboard" to R.drawable.ic_huge_keyboard,
+        "Cursor" to R.drawable.ic_huge_cursor01, "Play" to play,
+        "Pause" to pause, "Stop" to R.drawable.ic_huge_stop,
         "Volume up" to R.drawable.ic_huge_volume_high, "Volume down" to R.drawable.ic_huge_volume_low,
         "Mute" to R.drawable.ic_huge_volume_mute01, "Power" to R.drawable.ic_huge_power,
         "Timer" to R.drawable.ic_huge_timer01, "Copy" to R.drawable.ic_huge_copy01,
@@ -62,5 +68,6 @@ object KokIcons {
         "Up" to R.drawable.ic_huge_arrow_up01, "Down" to R.drawable.ic_huge_arrow_down01,
         "Next" to R.drawable.ic_huge_arrow_right01, "Mouse" to R.drawable.ic_huge_mouse01,
         "ClipboardPaste" to clipboardPaste,
+        "MaximizeScreen" to expandScreen, "MinimizeScreen" to fitScreen,
     )
 }
